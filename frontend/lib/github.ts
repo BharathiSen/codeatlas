@@ -59,8 +59,10 @@ async function initializeGitHubClient() {
       }
     }
   } catch (error) {
-    // Clear token and cache on initialization failure
-    process.env.GITHUB_TOKEN = undefined;
+    // Forget the validation so the next call re-checks. The token itself is left
+    // alone: assigning undefined to process.env stores the string "undefined",
+    // which fails the format check on every later call until the process
+    // restarts — one transient failure used to break GitHub access for good.
     tokenValidationCache = null;
     if (error instanceof Error) {
       throw new Error(`GitHub client initialization failed: ${error.message}`);
@@ -88,8 +90,6 @@ async function validateGitHubToken() {
   } catch (error) {
     if (error instanceof Error) {
       if (error.message.includes('Bad credentials') || error.message.includes('Unauthorized')) {
-        // Clear the token and force reinitialization
-        process.env.GITHUB_TOKEN = undefined;
         throw new Error('GitHub token is invalid or expired. Please check your token and ensure it has the necessary permissions.');
       } else if (error.message.includes('rate limit')) {
         throw error; // Re-throw rate limit error as it's already formatted
@@ -165,6 +165,7 @@ interface FileNode {
 }
 
 interface GitHubError extends Error {
+  status?: number;
   response?: {
     headers?: { [key: string]: string };
     data?: any;
@@ -189,6 +190,27 @@ async function retryWithBackoff<T>(operation: () => Promise<T>, retries = MAX_RE
 
 function isCacheValid<T>(entry?: CacheEntry<T>): entry is CacheEntry<T> {
   return !!entry && (Date.now() - entry.timestamp) < CACHE_EXPIRATION_MS;
+}
+
+/**
+ * Cache an in-flight lookup so concurrent callers share it, and evict it if it
+ * rejects. Caching the rejection would replay one transient failure — an
+ * expired token, a GitHub blip — to every caller for the full cache lifetime.
+ */
+function cachePending<T>(cache: Map<string, CacheEntry<Promise<T>>>, key: string, promise: Promise<T>): Promise<T> {
+  cache.set(key, { data: promise, timestamp: Date.now() });
+  promise.catch(() => {
+    if (cache.get(key)?.data === promise) cache.delete(key);
+  });
+  return promise;
+}
+
+/** The repository does not exist or is not public — as opposed to GitHub being unreachable. */
+export class RepoNotFoundError extends Error {
+  constructor(owner: string, repo: string) {
+    super(`Repository ${owner}/${repo} not found. Please check if the repository exists and is accessible.`);
+    this.name = 'RepoNotFoundError';
+  }
 }
 
 export async function fetchRepoData(username: string, repo: string) {
@@ -229,8 +251,8 @@ export async function fetchRepoData(username: string, repo: string) {
       } catch (error) {
         if (error instanceof Error) {
           const githubError = error as GitHubError;
-          if (error.message.includes('Not Found')) {
-            throw new Error(`Repository ${username}/${repo} not found. Please check if the repository exists and is accessible.`);
+          if (githubError.status === 404 || error.message.includes('Not Found')) {
+            throw new RepoNotFoundError(username, repo);
           } else if (error.message.includes('Bad credentials') || error.message.includes('Unauthorized')) {
             // Try to reinitialize GitHub client on authentication failure
             await initializeGitHubClient();
@@ -248,8 +270,7 @@ export async function fetchRepoData(username: string, repo: string) {
       }
     });
     
-    repoCache.set(cacheKey, { data: promise, timestamp: Date.now() });
-    return promise;
+    return cachePending(repoCache, cacheKey, promise);
   } catch (error) {
     // Handle initialization errors
     if (error instanceof Error && error.message.includes('GitHub token')) {
@@ -406,8 +427,7 @@ export async function fetchDirectoryContents(owner: string, repo: string, path: 
       return nodes;
     });
     
-    fileCache.set(cacheKey, { data: promise, timestamp: Date.now() });
-    return promise;
+    return cachePending(fileCache, cacheKey, promise);
   } catch (error) {
     if (error instanceof Error && error.message.includes('timeout')) {
       throw new Error(`Request timed out while fetching directory contents. The repository might be too large or the network connection is slow.`);
@@ -463,8 +483,7 @@ export async function fetchFileContent(filePath: string, username: string, repo:
       });
     });
 
-    contentCache.set(cacheKey, { data: promise, timestamp: Date.now() });
-    return promise;
+    return cachePending(contentCache, cacheKey, promise);
   } catch (error) {
     console.error(`Error fetching file content for ${filePath}:`, error);
     throw new Error(`Failed to fetch file content: ${error instanceof Error ? error.message : 'Unknown error'}`);
