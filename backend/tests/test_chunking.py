@@ -118,6 +118,117 @@ class TestDefinitionChunking:
             assert chunk.id
 
 
+EXPRESS_STYLE_JS = """'use strict';
+
+var contentDisposition = require('content-disposition');
+var encodeUrl = require('encodeurl');
+var statuses = require('statuses');
+
+var res = Object.create(http.ServerResponse.prototype);
+module.exports = res;
+
+/**
+ * Set a cookie on the response, signing it when a secret is configured.
+ */
+res.cookie = function (name, value, options) {
+  var opts = Object.assign({}, options);
+  var val = typeof value === 'object' ? 'j:' + JSON.stringify(value) : String(value);
+  return this.append('Set-Cookie', cookie.serialize(name, String(val), opts));
+};
+
+res.set = res.header = function header(field, val) {
+  if (arguments.length === 2) {
+    this.setHeader(field, Array.isArray(val) ? val.map(String) : String(val));
+  }
+  return this;
+};
+"""
+
+DECORATED_PYTHON = '''import functools
+
+
+@functools.lru_cache(maxsize=None)
+def cached_lookup(key):
+    """Resolve a configuration key once and remember the answer for the process."""
+    return CONFIG.get(key, DEFAULTS.get(key))
+'''
+
+
+def _lines_covered(chunks) -> set[int]:
+    return {line for c in chunks for line in range(c.start_line, c.end_line + 1)}
+
+
+class TestCoverage:
+    """Retrieval can only find what was indexed: no code may fall between chunks."""
+
+    def test_assignment_style_definitions_are_chunked(self):
+        """`res.cookie = function` is how Express defines its whole API."""
+        chunks = chunk_file("lib/response.js", EXPRESS_STYLE_JS)
+        cookie = next(c for c in chunks if c.symbol == "res.cookie")
+
+        assert cookie.kind == "definition"
+        assert cookie.text.startswith("/**"), "the JSDoc above it is kept with it"
+        assert "cookie.serialize" in cookie.text
+        assert any(c.symbol == "res.set" for c in chunks), "chained assignment is named"
+
+    def test_code_between_definitions_is_kept(self):
+        """Imports and wiring are what "how is this set up" questions need."""
+        chunks = chunk_file("lib/response.js", EXPRESS_STYLE_JS)
+        module = [c for c in chunks if c.symbol == "<module>"]
+
+        assert any("require('content-disposition')" in c.text for c in module)
+
+    def test_every_nonblank_line_is_covered(self):
+        chunks = chunk_file("lib/response.js", EXPRESS_STYLE_JS)
+        covered = _lines_covered(chunks)
+        nonblank = {i for i, line in enumerate(EXPRESS_STYLE_JS.splitlines(), 1) if line.strip()}
+
+        assert nonblank <= covered
+
+    def test_decorated_python_definition_is_named_after_the_function(self):
+        chunks = chunk_file("app/config.py", DECORATED_PYTHON)
+        lookup = next(c for c in chunks if c.symbol == "cached_lookup")
+
+        assert lookup.text.startswith("@functools.lru_cache")
+
+    def test_an_oversized_class_is_split_into_its_methods(self):
+        """Windowing a large class cut methods in half; members are the natural seams."""
+        method = (
+            "    def method_{i}(self, value):\n"
+            "        \"\"\"Method {i} does one well-described thing.\"\"\"\n"
+            + "        value = value * {i} + {j}\n" * 12
+            + "        return value\n"
+        )
+        source = "class Engine:\n    pass_marker = True\n\n" + "\n".join(
+            method.replace("{i}", str(i)).replace("{j}", "1") for i in range(20)
+        )
+        chunks = chunk_file("core/engine.py", source)
+        symbols = [c.symbol for c in chunks]
+
+        assert len(source) > 6_000
+        assert "Engine.method_0" in symbols and "Engine.method_19" in symbols
+        seventh = next(c for c in chunks if c.symbol == "Engine.method_7")
+        assert "return value" in seventh.text and "def method_8" not in seventh.text
+
+
+class TestReindexingAfterChunkerChanges:
+    def test_file_sha_depends_on_the_chunker_version(self, monkeypatch):
+        """Unchanged files must still be re-chunked when chunking itself changes."""
+        import chunking
+
+        before = file_sha("same content")
+        monkeypatch.setattr(chunking, "CHUNKER_VERSION", "next")
+
+        assert file_sha("same content") != before
+
+    def test_chunks_starting_on_the_same_line_get_distinct_ids(self):
+        minified = "function a(){return 1}" + ";var x=function(){" + "y();" * 60 + "};"
+        chunks = chunk_file("dist/app.min.js", minified * 4)
+
+        ids = [c.id for c in chunks]
+        assert len(ids) == len(set(ids))
+
+
 class TestFallbacks:
     def test_prose_is_windowed_not_dropped(self):
         markdown = "# Title\n\n" + ("Body paragraph with real content. " * 60)

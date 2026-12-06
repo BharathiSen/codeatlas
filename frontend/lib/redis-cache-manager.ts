@@ -6,7 +6,8 @@ const CACHE_DURATION = 6 * 60 * 60; // 6 hours in seconds
 export class RedisCacheManager {
   private static redis: Redis;
 
-  private static async getClient() {
+  /** Shared with `lib/metrics`, so metrics add no third connection. */
+  static async getClient() {
     if (!this.redis) {
       const redisUrl = process.env.REDIS_URL; // Use the full URL from .env
       if (!redisUrl) {

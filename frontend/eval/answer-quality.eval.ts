@@ -24,6 +24,15 @@ import { describe, expect, it } from "vitest"
  *   Self-consistency — sampling the same question K times, how much do the
  *     answers agree? A factual question about fixed source should not produce a
  *     different story each time.
+ *
+ * And one that needs a judge:
+ *
+ *   Faithfulness — of the factual claims an answer makes, what fraction does the
+ *     source support? A valid citation next to a wrong explanation passes both
+ *     scores above; this is the score that catches it. A temperature-0 model
+ *     call splits the answer into claims and checks each against the files.
+ *     The judge is the same model family as the answerer, which flatters it
+ *     somewhat — read the number as a regression signal, not an absolute.
  */
 
 loadEnv({ path: resolve(import.meta.dirname, "..", "..", ".env"), quiet: true })
@@ -174,16 +183,51 @@ function mean(xs: number[]): number {
   return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0
 }
 
+function judgePrompt(question: string, answer: string): string {
+  return `You are checking an answer about a code repository against its source.
+
+SOURCE:
+${CONTENT}
+
+QUESTION: ${question}
+
+ANSWER:
+${answer}
+
+List every factual claim the answer makes about the code. For each, decide whether
+the SOURCE directly supports it. A claim about something the source does not
+contain is unsupported. Reply with JSON only, no prose and no code fence:
+{"claims": [{"claim": "...", "supported": true}]}`
+}
+
+/**
+ * Fraction of the answer's claims the source supports, or null when the judge's
+ * reply cannot be read — an unreadable verdict is no verdict, not a zero.
+ */
+async function faithfulness(question: string, answer: string): Promise<number | null> {
+  const reply = await generatePaced(judgePrompt(question, answer), 0)
+  const json = reply.slice(reply.indexOf("{"), reply.lastIndexOf("}") + 1)
+  try {
+    const { claims } = JSON.parse(json) as { claims: { supported: boolean }[] }
+    if (!Array.isArray(claims) || claims.length === 0) return null
+    return claims.filter((c) => c.supported === true).length / claims.length
+  } catch {
+    return null
+  }
+}
+
 interface Score {
   citationValidity: number
   grounded: number
   consistency: number
+  faithfulness: number
 }
 
 async function scoreTemperature(temperature: number): Promise<Score> {
   const validity: number[] = []
   const grounded: number[] = []
   const consistency: number[] = []
+  const faithful: number[] = []
 
   for (const question of QUESTIONS) {
     const prompt = buildPrompt(question.ask)
@@ -198,6 +242,9 @@ async function scoreTemperature(temperature: number): Promise<Score> {
       // No citation at all is not a hallucination, but it is not grounded either.
       validity.push(cited.length === 0 ? 0 : cited.filter((p) => p in FILES).length / cited.length)
       grounded.push(cited.includes(question.expects) ? 1 : 0)
+
+      const verdict = await faithfulness(question.ask, answer)
+      if (verdict !== null) faithful.push(verdict)
     }
 
     for (let i = 0; i < answers.length; i++) {
@@ -211,12 +258,13 @@ async function scoreTemperature(temperature: number): Promise<Score> {
     citationValidity: mean(validity),
     grounded: mean(grounded),
     consistency: mean(consistency),
+    faithfulness: mean(faithful),
   }
 }
 
 describe("answer quality across temperature", () => {
   it(
-    "measures citation validity, grounding and self-consistency",
+    "measures citation validity, grounding, self-consistency and faithfulness",
     async () => {
       const rows: Array<[number, Score]> = []
 
@@ -227,13 +275,14 @@ describe("answer quality across temperature", () => {
       const fmt = (n: number) => n.toFixed(3)
       console.log(
         `\n  ${QUESTIONS.length} questions x ${SAMPLES} samples, model calls: ` +
-          `${QUESTIONS.length * SAMPLES * TEMPERATURES.length}\n`
+          `${QUESTIONS.length * SAMPLES * TEMPERATURES.length * 2} (half of them judging)\n`
       )
-      console.log("  temp   citation-validity   grounded   self-consistency")
+      console.log("  temp   citation-validity   grounded   self-consistency   faithfulness")
       for (const [temperature, s] of rows) {
         console.log(
           `  ${temperature.toFixed(1)}    ${fmt(s.citationValidity).padStart(11)}` +
-            `   ${fmt(s.grounded).padStart(8)}   ${fmt(s.consistency).padStart(14)}`
+            `   ${fmt(s.grounded).padStart(8)}   ${fmt(s.consistency).padStart(14)}` +
+            `   ${fmt(s.faithfulness).padStart(12)}`
         )
       }
       console.log("")

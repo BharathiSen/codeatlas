@@ -16,6 +16,7 @@ import { auth, getQuotaSubject } from '@/lib/auth';
 import { persistTurn } from '@/lib/conversations';
 import { apiError, ErrorCode, isValidRepoSegment } from '@/lib/api-response';
 import { buildRetrievedContext, retrieve, type RetrievalReportedReason } from '@/lib/retrieval';
+import { recordAnswer } from '@/lib/metrics';
 import { buildRetrievedPrompt } from '@/lib/prompt-generator';
 import { currentRequestId, withRequestId } from '@/lib/request-context';
 import {
@@ -96,6 +97,7 @@ function ndjson(events: Array<Record<string, unknown>>): Response {
 }
 
 async function handlePost(req: Request) {
+  const startedAt = Date.now();
   // Scoped per request: a module-level handle would be shared across concurrent
   // requests and cleared by whichever finished first.
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -180,6 +182,14 @@ async function handlePost(req: Request) {
           const savedConversationId = await savePersistedTurn({
             username, repo, query, answer: cached.response,
             tokenCount: cached.usage.estimatedPromptTokens, conversationId,
+          });
+
+          // Not awaited: metrics are best-effort and never on an answer's path.
+          void recordAnswer({
+            cached: true,
+            retrieval: cached.usage.retrieval,
+            latencyMs: Date.now() - startedAt,
+            promptTokens: 0, // a cache hit sends no prompt
           });
 
           if (stream) {
@@ -480,6 +490,12 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
             });
 
             send({ type: 'done', rateLimit, usage, conversationId: savedConversationId });
+            void recordAnswer({
+              cached: false,
+              retrieval: usage.retrieval,
+              latencyMs: Date.now() - startedAt,
+              promptTokens,
+            });
           } catch (error) {
             const message = error instanceof Error ? error.message : 'Unknown error';
             logger.error(`Streaming failed: ${message}`, { prefix: 'Gemini' });
@@ -519,6 +535,12 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
     });
 
     clearTimeout(timeoutId);
+    void recordAnswer({
+      cached: false,
+      retrieval: usage.retrieval,
+      latencyMs: Date.now() - startedAt,
+      promptTokens,
+    });
     return jsonWithRequestId({
       success: true, response, rateLimit, usage, conversationId: savedConversationId,
     });

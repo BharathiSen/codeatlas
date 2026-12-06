@@ -27,7 +27,7 @@ export const DOC_SECTIONS: DocSection[] = [
     blocks: [
       {
         kind: "p",
-        text: "CodeAtlas runs as two services: a Next.js web application and a Python ingestion service. Both need to be running before you can map a repository.",
+        text: "CodeAtlas runs as two services: a Next.js web application and a Python ingestion and retrieval service. Both need to be running before you can map a repository; a Qdrant vector store is optional, and without it answers fall back to whole-repository context.",
       },
       { kind: "h3", text: "1. Install dependencies" },
       {
@@ -45,7 +45,7 @@ export const DOC_SECTIONS: DocSection[] = [
       },
       {
         kind: "p",
-        text: "Fill in a Gemini API key, a GitHub token, the ingestion service URL and a Redis connection string. See Configuration below.",
+        text: "Fill in a Gemini API key, a GitHub token, the ingestion service URL and a Redis connection string. To enable retrieval, start Qdrant with docker run -d -p 6333:6333 qdrant/qdrant. See Configuration below.",
       },
       { kind: "h3", text: "3. Run both services" },
       {
@@ -60,7 +60,7 @@ export const DOC_SECTIONS: DocSection[] = [
       },
       {
         kind: "p",
-        text: "Open http://localhost:3000, paste a public GitHub repository, and the workspace opens at /{owner}/{name}.",
+        text: "Open http://localhost:3001, paste a public GitHub repository, and the workspace opens at /{owner}/{name}. The Docker Compose stack in docker/ runs everything, including Qdrant and Postgres, and serves on port 3000.",
       },
     ],
   },
@@ -72,11 +72,12 @@ export const DOC_SECTIONS: DocSection[] = [
       {
         kind: "list",
         lines: [
-          "Node.js 18 or newer, with pnpm",
-          "Python 3.10 or newer",
-          "A Redis instance — backs both the repository cache and the request quota",
+          "Node.js 20 or newer, with pnpm",
+          "Python 3.10 or newer (CI and production use 3.11)",
+          "A Redis instance — backs the repository cache, the answer cache and the request quota",
           "A Google Gemini API key",
-          "A GitHub personal access token (public_repo scope is sufficient)",
+          "A classic GitHub personal access token with no scopes ticked — CodeAtlas reads public repositories only, so the token exists purely for the higher rate limit",
+          "Optional: Qdrant for retrieval, PostgreSQL for saved conversations",
         ],
       },
     ],
@@ -86,10 +87,19 @@ export const DOC_SECTIONS: DocSection[] = [
     title: "Core concepts",
     group: "Getting Started",
     blocks: [
-      { kind: "h3", text: "Whole-repository context" },
+      { kind: "h3", text: "Whole-repository ingestion" },
       {
         kind: "p",
-        text: "CodeAtlas ingests the entire repository in a single pass rather than reading one file at a time. The full tree and file contents become the context every answer is grounded in.",
+        text: "CodeAtlas ingests the entire repository in a single pass rather than reading one file at a time. The full tree and file contents are cached and become the context every answer is grounded in.",
+      },
+      { kind: "h3", text: "Retrieval" },
+      {
+        kind: "p",
+        text: "After ingestion, the repository is parsed with tree-sitter into definition-level chunks across 12 languages (a large class is split into its methods, and the code between definitions is kept too), with a windowed fallback for prose and unparsed files. Each chunk is stored in Qdrant as a dense embedding and a BM25 sparse vector. Each question runs both searches and fuses the two rankings with Reciprocal Rank Fusion. Re-indexing skips every file whose content hash is unchanged.",
+      },
+      {
+        kind: "p",
+        text: "If the vector store is unreachable or the repository is not indexed yet, the answer is built from whole-repository context instead — and every response reports which happened in usage.retrieval.",
       },
       { kind: "h3", text: "The workspace" },
       {
@@ -112,10 +122,10 @@ export const DOC_SECTIONS: DocSection[] = [
         kind: "p",
         text: "Enter a repository as a full GitHub URL or as owner/name. CodeAtlas ingests it, caches the result, then routes you to its workspace.",
       },
-      { kind: "code", lines: ["github.com/vercel/next.js", "vercel/next.js"] },
+      { kind: "code", lines: ["github.com/expressjs/cors", "expressjs/cors"] },
       {
         kind: "p",
-        text: "Ingestion runs inline and is bounded at 120 seconds. Very large repositories may exceed that — see Known Limitations in the engineering notebook.",
+        text: "Ingestion runs inline and is bounded at 120 seconds. Repositories above MAX_REPO_SIZE_KB (10 MB on the hosted deployment) are refused before any work starts, with the actual size in the message. Indexing then continues in the background; until it finishes, questions are answered from whole-repository context.",
       },
     ],
   },
@@ -140,7 +150,11 @@ export const DOC_SECTIONS: DocSection[] = [
       },
       {
         kind: "p",
-        text: "Architecture questions return Mermaid diagrams. Selecting a file first scopes the question to that file while keeping the surrounding context.",
+        text: "Architecture questions return Mermaid diagrams, drawn in place. Selecting a file first scopes the question to that file. Answers cite repository paths that open in the viewer.",
+      },
+      {
+        kind: "p",
+        text: "Each caller gets 20 questions a day, or 100 when signed in with GitHub. A repeated question is served from the answer cache and costs nothing.",
       },
     ],
   },
@@ -160,7 +174,7 @@ export const DOC_SECTIONS: DocSection[] = [
           "GEMINI_API_KEY — the answering model",
           "GITHUB_TOKEN — repository metadata and file reads",
           "GITINGEST_API_URL — base URL of the ingestion service",
-          "REDIS_URL — repository cache and rate-limit store",
+          "REDIS_URL — repository cache, answer cache and quota store",
           "NEXT_PUBLIC_APP_URL — public base URL of this deployment",
         ],
       },
@@ -168,7 +182,13 @@ export const DOC_SECTIONS: DocSection[] = [
       {
         kind: "list",
         lines: [
+          "QDRANT_URL / QDRANT_API_KEY — the vector store; unset, retrieval is off and answers use whole-repository context",
+          "INGEST_SERVICE_TOKEN — shared secret guarding the ingestion service's paid endpoints; required once it has a public URL",
+          "EMBEDDING_PROVIDER — gemini (default) or local, for no-quota CPU embeddings via fastembed",
+          "DATABASE_URL — PostgreSQL for saved conversations",
+          "AUTH_SECRET, AUTH_GITHUB_ID, AUTH_GITHUB_SECRET — GitHub sign-in, which raises the daily quota",
           "GEMINI_API_KEY_SECONDARY — failover key used when the primary is rate-limited",
+          "TRUSTED_PROXY_HOPS — set to 1 behind a load balancer, or every anonymous caller shares one quota bucket",
           "NEXT_PUBLIC_CODEATLAS_REPO_OWNER / _NAME — shows a star count in the workspace header",
           "NEXT_PUBLIC_RYBBIT_SITE_ID — enables analytics; blank disables it",
         ],
@@ -182,17 +202,22 @@ export const DOC_SECTIONS: DocSection[] = [
     blocks: [
       {
         kind: "p",
-        text: "All routes return a { success, data?, error? } envelope. None are versioned or authenticated yet.",
+        text: "Routes return a { success, data?, error?, code?, requestId } envelope; code is a stable machine-readable error, and requestId is also sent as the x-request-id header. Routes are not versioned. Spending routes read the caller's identity only to pick a quota bucket; sign-in is optional.",
       },
       { kind: "h3", text: "POST /api/collect-repo-data" },
       {
         kind: "p",
-        text: "Ingests a repository or serves it from cache. Accepts { username, repo, force_refresh? }. Returns { success, cached, data }.",
+        text: "Ingests a repository or serves it from cache, then starts indexing in the background. Accepts { username, repo, force_refresh? }. Returns { success, cached, data }. Refuses private (403), missing (404) and oversized (413) repositories.",
       },
       { kind: "h3", text: "POST /api/gemini" },
       {
         kind: "p",
-        text: "The answering endpoint. Accepts { username, repo, query, filePath?, fetchOnlyCurrentFile?, history? } and returns { success, response, rateLimit }. Responds 429 when the daily quota is exhausted.",
+        text: "The answering endpoint. Accepts { username, repo, query, filePath?, fetchOnlyCurrentFile?, history?, stream?, conversationId? } and returns { success, response, cached, rateLimit, usage, conversationId }. usage.retrieval is { used: true, chunks } or { used: false, reason }. With stream: true the response is NDJSON chunk events followed by a done event. Responds 429 when the daily quota is exhausted and 503 quota_unavailable when the quota store is unreachable — it fails closed.",
+      },
+      { kind: "h3", text: "GET /api/index-status" },
+      {
+        kind: "p",
+        text: "Indexing progress for ?username=&repo=: { indexed, chunks, available }. Read-only and free.",
       },
       { kind: "h3", text: "GET /api/file-content" },
       {
@@ -204,6 +229,11 @@ export const DOC_SECTIONS: DocSection[] = [
         kind: "p",
         text: "Returns the caller's current quota without incrementing it.",
       },
+      { kind: "h3", text: "GET /api/conversations" },
+      {
+        kind: "p",
+        text: "Saved conversations for a repository, for the signed-in user; an empty list when signed out. GET or DELETE /api/conversations/{id} reads or removes one, with ownership enforced in the query.",
+      },
     ],
   },
   {
@@ -213,11 +243,11 @@ export const DOC_SECTIONS: DocSection[] = [
     blocks: [
       {
         kind: "p",
-        text: "The web application owns all state; the ingestion service is stateless. Cache and quota both live in Redis, reachable only from the web application.",
+        text: "The Next.js application owns orchestration: quota, caching, the prompt token budget, persistence and sign-in. The Python service owns ingestion, tree-sitter parsing, embeddings and the Qdrant index; the web application never talks to Qdrant directly, and the two communicate server-to-server behind a shared service token.",
       },
       {
         kind: "p",
-        text: "docs/ENGINEERING_NOTEBOOK.md is the single source of truth for architecture, roadmap, known limitations and recorded decisions. Read it before contributing.",
+        text: "Redis holds the repository cache, answer cache and quota counters; PostgreSQL holds saved conversations; Qdrant holds one collection of chunks filtered by repository. Each optional store degrades cleanly when absent. The README has the architecture diagram and the known limitations.",
       },
     ],
   },

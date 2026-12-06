@@ -2,7 +2,7 @@
   "name": "codeatlas",
   "version": "0.1.0",
   "private": true,
-  "description": "CodeAtlas \u2014 an AI-powered Repository Intelligence Platform that turns any repository into navigable, explainable architecture.",
+  "description": "CodeAtlas — an AI-powered Repository Intelligence Platform that turns any repository into navigable, explainable architecture.",
   "author": "Bharathi",
   "license": "MIT",
   "keywords": [
@@ -66,6 +66,7 @@
     "drizzle-orm": "^0.45.2",
     "ioredis": "5.3.2",
     "lucide-react": "^0.454.0",
+    "mermaid": "^12.4.1",
     "next": "15.3.6",
     "next-auth": "5.0.0-beta.32",
     "next-themes": "^0.4.4",

@@ -16,6 +16,7 @@ import {
 } from "lucide-react"
 import { useSearchParams } from "next/navigation"
 import { Markdown } from "@/components/markdown"
+import type { RetrievalReportedReason } from "@/lib/retrieval"
 import Image from "next/image"
 
 import { AIRateLimit } from "@/components/ui/ai-rate-limit"
@@ -37,10 +38,34 @@ interface AiAssistantProps {
   repo: string
 }
 
+interface Grounding {
+  used: boolean
+  chunks?: number
+  reason?: RetrievalReportedReason
+  cached?: boolean
+}
+
 interface Message {
   role: "user" | "assistant"
   content: string
   timestamp?: string
+  /** Where the answer's context came from, from `usage.retrieval` on the done event. */
+  grounding?: Grounding
+}
+
+/**
+ * One line of provenance under an answer. The API has reported this on every
+ * response since D-44, but only logs read it — a visitor could not tell an answer
+ * built from retrieved excerpts from one built from the whole repository.
+ */
+function describeGrounding({ used, chunks, reason, cached }: Grounding): string {
+  let source: string
+  if (used) source = `Grounded in ${chunks ?? 0} retrieved excerpt${chunks === 1 ? "" : "s"}`
+  else if (reason === "file_scoped") source = "Answered from the open file"
+  else if (reason === "no_matches") source = "Whole-repository context · index not ready yet"
+  else if (reason === "unavailable") source = "Whole-repository context · retrieval offline"
+  else source = "Whole-repository context"
+  return cached ? `${source} · cached answer` : source
 }
 
 interface QuickPromptButtonProps {
@@ -211,6 +236,14 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
             // Present only when the turn was persisted; absent for signed-out
             // visitors and deployments without a database.
             if (event.conversationId) setConversationId(event.conversationId)
+            if (event.usage?.retrieval) {
+              const grounding: Grounding = { ...event.usage.retrieval, cached: event.cached === true }
+              setMessages((prev) => {
+                const next = [...prev]
+                next[next.length - 1] = { ...next[next.length - 1], grounding }
+                return next
+              })
+            }
           }
         }
       }
@@ -355,6 +388,11 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
                 >
                   <Markdown fileLinks={{ username, repo }}>{message.content}</Markdown>
                 </div>
+                {message.grounding && (
+                  <span className="mt-1 px-1 font-mono text-[10px] text-muted-foreground">
+                    {describeGrounding(message.grounding)}
+                  </span>
+                )}
               </div>
             </div>
           ))}

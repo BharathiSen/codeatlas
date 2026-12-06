@@ -70,6 +70,12 @@ const INITIAL_STAGES: LoadingStage[] = [
   { id: "ready", label: "Ready for questions", state: "pending" },
 ]
 
+/** What the index stage shows while polling: real embedding progress when known. */
+function indexProgressNote({ progress, chunks }: IndexStatus): string | undefined {
+  if (progress && progress.total > 0) return `${progress.done} / ${progress.total} chunks embedded`
+  return chunks > 0 ? `${chunks} chunks` : undefined
+}
+
 /** Human-readable byte size, or undefined when the length is unknown. */
 function formatSize(chars?: number): string | undefined {
   if (!chars || chars <= 0) return undefined
@@ -103,13 +109,21 @@ const COLD_START_RETRY_MS = 20_000
  * a slow or absent retrieval service must never trap someone on this screen.
  * Hitting the deadline is reported honestly rather than shown as success.
  */
+interface IndexStatus {
+  indexed: boolean
+  chunks: number
+  available: boolean
+  /** Only while indexing runs: chunks embedded so far, of those this run embeds. */
+  progress?: { done: number; total: number }
+}
+
 async function waitForIndex(
   username: string,
   repo: string,
-  onProgress: (chunks: number) => void
-): Promise<{ indexed: boolean; chunks: number; available: boolean }> {
+  onProgress: (status: IndexStatus) => void
+): Promise<IndexStatus> {
   const deadline = Date.now() + INDEX_POLL_TIMEOUT_MS
-  let last = { indexed: false, chunks: 0, available: false }
+  let last: IndexStatus = { indexed: false, chunks: 0, available: false }
   let unavailableStreak = 0
 
   while (Date.now() < deadline) {
@@ -125,7 +139,7 @@ async function waitForIndex(
 
         if (last.available) {
           unavailableStreak = 0
-          onProgress(last.chunks)
+          onProgress(last)
         } else {
           // No retrieval service answering. A couple of these are normal while a
           // free-tier backend wakes, but waiting the full deadline for an index
@@ -238,16 +252,21 @@ export function CommandBar() {
       // reachable — answering still works through the whole-repository
       // fallback, so that is a completed pipeline, not a failure.
       markStage("index", "active")
-      const indexed = await waitForIndex(username, repo, (chunks) =>
-        markStage("index", "active", chunks > 0 ? `${chunks} chunks` : undefined)
+      const indexed = await waitForIndex(username, repo, (status) =>
+        markStage("index", "active", indexProgressNote(status))
       )
 
+      // The deadline can pass mid-index on a large repository. That is reported
+      // as what it is — the index finishes in the background, and answers use
+      // whole-repository context until it does — not as a finished index.
       markStage(
         "index",
         "done",
-        indexed.available
-          ? `${indexed.chunks} chunks`
-          : "unavailable — answers use full-repository context"
+        !indexed.available
+          ? "unavailable — answers use full-repository context"
+          : indexed.indexed
+            ? `${indexed.chunks} chunks`
+            : "still building — answers use full-repository context until it finishes"
       )
       markStage("ready", "done")
 

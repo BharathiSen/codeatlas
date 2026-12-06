@@ -239,11 +239,13 @@ jobs:
           pip install -r requirements.lock
           pip install fastembed
 
-      # Cache the ONNX model (~130 MB) so only the first run pays for it.
+      # Cache the ONNX model (~130 MB) so only the first run pays for it. fastembed
+      # reads FASTEMBED_CACHE_PATH (set on the steps below), not ~/.cache, so the
+      # two paths must agree or the cache saves an empty directory.
       - name: Cache embedding model
         uses: actions/cache@v4
         with:
-          path: ~/.cache/fastembed
+          path: ${{ runner.temp }}/fastembed
           key: fastembed-bge-small-v1
 
       - name: Measure retrieval quality
@@ -251,4 +253,26 @@ jobs:
         env:
           EMBEDDING_PROVIDER: local
           QDRANT_URL: http://localhost:6333
+          FASTEMBED_CACHE_PATH: ${{ runner.temp }}/fastembed
         run: python -m eval.run_eval
+
+      # The two benchmark repositories, pinned by commit, so they download once.
+      - name: Cache benchmark repositories
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/codeatlas-eval
+          key: eval-repos-${{ hashFiles('backend/eval/real_repos.py') }}
+
+      # 52 labelled questions over pallets/click and expressjs/express. The
+      # fixture above is too small to tell good ideas apart; this is the number
+      # that decides retrieval changes, and a drop below the gate fails the run.
+      - name: Measure retrieval on real repositories
+        working-directory: backend
+        env:
+          EMBEDDING_PROVIDER: local
+          QDRANT_URL: http://localhost:6333
+          FASTEMBED_CACHE_PATH: ${{ runner.temp }}/fastembed
+        run: |
+          set -o pipefail
+          python -m eval.run_eval --real --ablate --min-recall 0.9 | tee real-eval.txt
+          sed -n '/^| configuration/,$p' real-eval.txt >> "$GITHUB_STEP_SUMMARY"

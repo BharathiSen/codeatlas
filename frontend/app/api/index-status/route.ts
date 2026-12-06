@@ -62,6 +62,11 @@ async function handler(req: NextRequest) {
       indexed: Boolean(data.indexed),
       chunks: Number(data.chunks ?? 0),
       available: data.available !== false,
+      // Present only while an index is being built: chunks embedded so far of
+      // those this run has to embed.
+      ...(data.progress
+        ? { progress: { done: Number(data.progress.done ?? 0), total: Number(data.progress.total ?? 0) } }
+        : {}),
     });
   } catch (error) {
     // A sleeping or unreachable backend is expected here and must not surface as

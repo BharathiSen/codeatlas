@@ -54,11 +54,16 @@ vi.mock("@/lib/github", () => ({
   fetchFileContent: vi.fn(async () => "file body"),
 }))
 
+vi.mock("@/lib/metrics", () => ({
+  recordAnswer: vi.fn(async () => {}),
+}))
+
 import { POST } from "./route"
 import { RedisCacheManager } from "@/lib/redis-cache-manager"
 import { generateWithFallback } from "@/lib/gemini"
 import { RateLimiter } from "@/lib/rate-limiter"
 import { buildRetrievedContext, retrieve } from "@/lib/retrieval"
+import { recordAnswer } from "@/lib/metrics"
 
 function post(body: unknown) {
   return new Request("http://localhost/api/gemini", {
@@ -173,6 +178,20 @@ describe("POST /api/gemini — success envelope", () => {
     const body = await (await POST(post(valid))).json()
     expect(body.usage.retrieval).toEqual({ used: false, reason: "no_matches" })
     expect(body.success).toBe(true) // still answers — the fallback is not a failure
+  })
+
+  it("records one metric per answer, with the same provenance it reports", async () => {
+    vi.mocked(recordAnswer).mockClear()
+    vi.mocked(retrieve).mockResolvedValue({
+      chunks: [], available: false, reason: "no_matches",
+    })
+
+    await POST(post(valid))
+
+    expect(recordAnswer).toHaveBeenCalledTimes(1)
+    expect(recordAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ cached: false, retrieval: { used: false, reason: "no_matches" } })
+    )
   })
 
   it("reports retrieval when the index answers", async () => {

@@ -31,12 +31,18 @@ export const NAV_LINKS: NavLink[] = [
   { href: "/docs", label: "Docs" },
 ]
 
-/** The five assurances in the strip above the footer. */
+/*
+ * The five assurances in the strip above the footer. Each one is enforced by code
+ * or configuration in this repository — a promise the code cannot keep does not
+ * belong here. "Multiple LLMs, pluggable" contradicted D-3 (one provider, no
+ * abstraction), and "never train on your code" depends on the model provider's
+ * API tier, which is not this product's to promise.
+ */
 export const TRUST_ITEMS: { icon: string; title: string; note: string }[] = [
-  { icon: "lock", title: "Private repos", note: "Coming soon" },
-  { icon: "server", title: "Self-hostable", note: "Docker & source" },
-  { icon: "cpu", title: "Multiple LLMs", note: "Gemini today, pluggable" },
-  { icon: "shield", title: "Never train on your code", note: "Your code stays yours" },
+  { icon: "lock", title: "Read-only", note: "Public repositories only" },
+  { icon: "shield", title: "Minimal OAuth scope", note: "read:user, nothing more" },
+  { icon: "cpu", title: "Swappable embeddings", note: "Gemini or local fastembed" },
+  { icon: "server", title: "Self-hostable", note: "Docker Compose & source" },
   { icon: "code", title: "Open source", note: "MIT License" },
 ]
 
@@ -54,7 +60,7 @@ export const MORE_PAGES: { title: string; desc: string; preview: "chat" | "graph
   },
   {
     title: "Dependencies",
-    desc: "Visualize dependencies between packages and internal modules.",
+    desc: "What each dependency is for, and how the internal modules depend on each other.",
     preview: "graph",
   },
   {
@@ -64,7 +70,7 @@ export const MORE_PAGES: { title: string; desc: string; preview: "chat" | "graph
   },
   {
     title: "Usage & Limits",
-    desc: "Daily budget and reset timers — always visible, never a surprise.",
+    desc: "Your remaining daily requests, always visible in the workspace header.",
     preview: "meter",
   },
 ]
@@ -81,7 +87,7 @@ export const PLATFORM_POINTS: { id: string; title: string; icon: string; body: s
     id: "more-than-source",
     title: "Reads more than source",
     icon: "files",
-    body: "Code, Markdown, notebooks, PDFs and configuration all render in place and all feed the same context.",
+    body: "Code, Markdown, notebooks and configuration all feed the same context, and notebooks and PDFs render in place.",
   },
   {
     id: "warm",
@@ -93,7 +99,7 @@ export const PLATFORM_POINTS: { id: string; title: string; icon: string; body: s
     id: "bounded",
     title: "Bounded, visible usage",
     icon: "gauge",
-    body: "A daily request budget sits in the workspace header with its reset timer, backed by a fallback key.",
+    body: "A daily request budget sits in the workspace header — 20 a day anonymous, 100 signed in — and a repeated question costs nothing.",
   },
 ]
 
@@ -127,7 +133,7 @@ export const PIPELINE_STEPS: PipelineStep[] = [
     num: "02",
     title: "Index",
     blurb:
-      "That context is cached and kept warm, so the map is built once and every question after is answered against the same ground truth.",
+      "Code is parsed with tree-sitter into function-level chunks, embedded and stored in a vector index. Re-indexing skips every file whose content hash is unchanged.",
   },
   {
     num: "03",
@@ -140,9 +146,13 @@ export const PIPELINE_STEPS: PipelineStep[] = [
 export const FOOTER_LINKS: NavLink[] = [
   { href: "/features", label: "Features" },
   { href: "/docs", label: "Documentation" },
-  { href: "/docs#configuration", label: "Configuration" },
   { href: "/docs#quickstart", label: "Quickstart" },
+  { href: "/stats", label: "Live stats" },
+  { href: "https://github.com/BharathiSen/codeatlas", label: "Source on GitHub" },
 ]
+
+/** Who built this — the footer's credit line links here. */
+export const AUTHOR = { name: "Bharathi", href: "https://github.com/BharathiSen" }
 
 export const FEATURE_GROUPS: FeatureGroup[] = [
   {
@@ -186,3 +196,25 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
     ],
   },
 ]
+
+/**
+ * Retrieval quality as measured by `python -m eval.run_eval --real --ablate`:
+ * 52 labelled questions over pallets/click and expressjs/express at pinned
+ * commits, local bge-small embeddings. Each row adds one change to the row above.
+ * Re-run the eval before editing a number here (D-53).
+ */
+export const RETRIEVAL_BENCHMARK = {
+  questions: 52,
+  repos: ["pallets/click", "expressjs/express"],
+  steps: [
+    { label: "Before — top-level chunks, keyword filter", recall1: 42.3, recall5: 67.3, mrr: 0.517 },
+    { label: "Every line indexed, classes split into methods", recall1: 63.5, recall5: 90.4, mrr: 0.736 },
+    { label: "BM25 sparse vectors replace the keyword filter", recall1: 73.1, recall5: 94.2, mrr: 0.815 },
+    { label: "At most two chunks per file ahead of others", recall1: 73.1, recall5: 98.1, mrr: 0.824 },
+  ],
+  arms: [
+    { label: "Dense only", recall1: 73.1, recall5: 94.2, mrr: 0.801 },
+    { label: "BM25 only", recall1: 53.8, recall5: 94.2, mrr: 0.707 },
+    { label: "Hybrid (RRF)", recall1: 73.1, recall5: 98.1, mrr: 0.824 },
+  ],
+}

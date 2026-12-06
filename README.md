@@ -14,7 +14,28 @@
     <img alt="Qdrant" src="https://img.shields.io/badge/Qdrant-vectors-DC244C?style=flat-square" />
     <img alt="MIT" src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" />
   </p>
+  <p>
+    <a href="https://codeatlas-web.onrender.com/"><strong>Live demo</strong></a> ·
+    <a href="https://codeatlas-web.onrender.com/features">How retrieval is measured</a> ·
+    <a href="https://codeatlas-web.onrender.com/stats">Live stats</a><br/>
+    <sub>Free-tier hosting: the first request after a quiet spell can take up to a minute while the instance wakes.</sub>
+  </p>
 </div>
+
+---
+
+## Retrieval, measured
+
+52 labelled questions over [`pallets/click`](https://github.com/pallets/click) and [`expressjs/express`](https://github.com/expressjs/express) at pinned commits, tests included as distractors. A question scores when the file that answers it ranks in the top *k*. Each row adds one change; each change was kept because it moved these numbers.
+
+| Configuration | recall@1 | recall@5 | MRR |
+| --- | ---: | ---: | ---: |
+| Before — top-level AST chunks + keyword filter | 42.3% | 67.3% | 0.517 |
+| Every line indexed, large classes split into methods | 63.5% | 90.4% | 0.736 |
+| BM25 sparse vectors replace the keyword filter | 73.1% | 94.2% | 0.815 |
+| At most two chunks per file ahead of others | **73.1%** | **98.1%** | **0.824** |
+
+Measured and rejected: a cross-encoder reranker (recall@5 fell to 92.3%, +2.3 s per question on CPU) and weighted fusion (traded recall@5 for recall@1). Reproduce with `python -m eval.run_eval --real --ablate`; CI fails a change that drops hybrid recall@5 below 90%. Numbers use local `bge-small` embeddings — see [Known limitations](#known-limitations).
 
 ---
 
@@ -46,17 +67,18 @@ Three properties follow:
 | | |
 |---|---|
 | **Whole-repository ingestion** | Full tree and contents in one pass, size-gated before spending, cached 6h |
-| **AST-aware chunking** | tree-sitter across 15 languages; one chunk per top-level definition, windowed fallback for prose |
-| **Hybrid retrieval** | Dense vector search + keyword matching, fused with Reciprocal Rank Fusion (k=60) |
+| **AST-aware chunking** | tree-sitter across 12 languages; one chunk per definition, large classes split into methods, every line covered |
+| **Hybrid retrieval** | Dense vectors + BM25 sparse vectors over code-aware tokens, fused with Reciprocal Rank Fusion (k=60) |
 | **Incremental indexing** | Per-file SHA — unchanged files are never re-embedded, stale vectors are deleted |
-| **Grounded assistant** | Cites real paths that resolve to the viewer; renders mermaid for architecture questions |
+| **Grounded assistant** | Cites real paths that resolve to the viewer; draws Mermaid diagrams for architecture questions |
 | **Six repository analyses** | Architecture, Modules, API surface, Dependencies, Onboarding, Insights |
 | **Three-pane workspace** | Resizable explorer / viewer / assistant; code, notebooks and PDFs render in place |
 | **Tiered quota** | 20/day anonymous, 100/day signed in — atomic in Redis, **fails closed** |
 | **Saved conversations** | Postgres-backed, per user, with ownership enforced in-query (optional) |
 | **Answer + repo caching** | A repeated question costs no model call and no quota |
 | **Request correlation** | One request id on every response body, header and log line |
-| **Evaluated retrieval** | recall@k and MRR over a labelled fixture, run in CI on every push |
+| **Live metrics** | Answers, retrieval vs fallback, cache hits and p50/p95 latency per day on `/stats` |
+| **Evaluated retrieval** | recall@k and MRR on 52 labelled questions over two pinned real repositories, with ablations, gated in CI |
 
 ---
 
@@ -170,10 +192,11 @@ Quick-prompt buttons cover the common ones. The first is context-aware: it becom
 ## Tests
 
 ```bash
-cd frontend && pnpm test                              # 115 unit tests
+cd frontend && pnpm test                              # 134 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test      # 11, needs a real Postgres
-cd backend  && python -m pytest -q                    # 33 unit tests
-cd backend  && python -m eval.run_eval                # retrieval recall@k + MRR
+cd backend  && python -m pytest -q                    # 54 unit tests
+cd backend  && python -m eval.run_eval                # retrieval recall@k + MRR, synthetic fixture
+cd backend  && python -m eval.run_eval --real --ablate # pinned real repositories, each arm alone
 ```
 
 No test makes a paid API call or needs a running service — except the integration suite (real Postgres, also run in CI against a service container) and the opt-in answer-quality eval, which is **billable** and excluded from CI by design.
@@ -208,14 +231,21 @@ render.yaml         Render Blueprint
 
 Measured, not guessed:
 
-- **The keyword arm rarely fires on natural language.** Qdrant's `MatchText` requires every query token to appear in a chunk, so a full sentence matches nothing and retrieval is effectively dense-only for typical questions. Identifier lookups do use both arms.
-- **AST chunking only reaches top-level definitions.** A module wrapped in an IIFE, or a single large class, degrades to windowed chunks — silently.
-- **Structured logging, not observability.** Request-id correlation exists; metrics, traces and error reporting do not.
+- **The benchmark is small and self-labelled.** 52 questions over two repositories, labelled by reading the source at a pinned commit. It separates configurations clearly; it is not a published dataset, and its numbers use local `bge-small` embeddings rather than the Gemini embeddings production runs.
+- **Fusion helps ranking depth, not the top hit.** Hybrid and dense-only tie at recall@1 (73%); BM25 earns its place at recall@3 and @5.
+- **BM25 length normalisation is approximate.** Qdrant keeps no average-document-length statistic, so a fixed 256-token average stands in for it.
+- **Daily counters, not observability.** Request-id correlation and per-day answer metrics on `/stats` exist; traces, alerting and error reporting do not.
 - **Public repositories only.** OAuth requests `read:user` and nothing more, deliberately.
-- **Indexing is synchronous within one request**, with no queue, retry or progress surfaced.
-- **The vector store is external and has its own lifecycle.** Render has no managed vector database, so Qdrant Cloud sits outside the blueprint and outside every CI gate — nothing in this repository can tell you the cluster still exists. Losing it is survivable and therefore quiet: retrieval degrades to whole-repository context and answers keep coming, reported per request as `usage.retrieval = {used: false, reason: 'unavailable'}`.
+- **Indexing has no queue or retry.** It runs after the ingestion response and reports real progress, and a half-built index is never searched — but a failed run waits for the next visit to try again.
+- **The vector store is external and has its own lifecycle.** Render has no managed vector database, so Qdrant Cloud sits outside the blueprint and outside every CI gate; only the daily production probe (`.github/workflows/probe.yml`) checks that the cluster still answers. Losing it is survivable and therefore quiet: retrieval degrades to whole-repository context and answers keep coming, reported per request as `usage.retrieval = {used: false, reason: 'unavailable'}`.
 
-Not implemented, and not claimed: reranking · agents or multi-agent workflows · knowledge graphs · PR review · code generation · multi-repository search.
+Not implemented, and not claimed: reranking (measured: a cross-encoder lowered recall@5 and added 2.3 s) · agents or multi-agent workflows · knowledge graphs · PR review · code generation · multi-repository search.
+
+---
+
+## Built here vs inherited
+
+CodeAtlas began as a fork of an open-source project. **Inherited:** the Next.js workspace shell, the three-pane layout idea, `gitingest`-based ingestion and the original Gemini call. **Built here:** the entire retrieval service (AST chunking, BM25 + dense hybrid search, incremental indexing), both evaluation harnesses and the real-repository benchmark, auth and tiered quotas, conversation persistence, the caching layers, the error-code envelope, request correlation, metrics, the production probe, the design system and every test.
 
 ---
 

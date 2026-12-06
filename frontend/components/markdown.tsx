@@ -1,5 +1,6 @@
 "use client"
 
+import { useEffect, useId, useState } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import rehypeRaw from "rehype-raw"
@@ -36,6 +37,59 @@ function isRepoPath(text: string): boolean {
   return !/^[A-Za-z0-9-]+\.(com|dev|io|org|net|app)$/i.test(text)
 }
 
+/** Wait for the stream to pause before parsing — a half-written diagram is not one. */
+const MERMAID_SETTLE_MS = 250
+
+/**
+ * A ```mermaid fence, drawn as a diagram.
+ *
+ * Answers to architecture questions arrive as Mermaid source; rendering it as
+ * code meant "diagram generation" showed none (Appendix H, 1.4). mermaid is
+ * imported on first use, so it costs nothing on a page without a diagram.
+ * Model output is untrusted: `securityLevel: "strict"` disables click handlers
+ * and HTML labels and sanitises the SVG. Until the source parses — while it is
+ * still streaming, or if the model wrote invalid syntax — it stays a readable
+ * code block, so a diagram can fail but never disappear.
+ */
+function MermaidBlock({ source }: { source: string }) {
+  const id = `mermaid-${useId().replace(/[^a-zA-Z0-9]/g, "")}`
+  const [drawn, setDrawn] = useState<{ source: string; svg: string } | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      try {
+        const { default: mermaid } = await import("mermaid")
+        mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict" })
+        if (!(await mermaid.parse(source, { suppressErrors: true }))) return
+        const { svg } = await mermaid.render(id, source)
+        if (!cancelled) setDrawn({ source, svg })
+      } catch {
+        // Leave the code block in place: unreadable beats invisible.
+      }
+    }, MERMAID_SETTLE_MS)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [id, source])
+
+  if (drawn?.source !== source) return <CodeBlock language="mermaid" value={source} />
+
+  return (
+    <figure className="my-4">
+      <div
+        className="overflow-x-auto rounded-lg border border-border bg-background p-4 [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full"
+        dangerouslySetInnerHTML={{ __html: drawn.svg }}
+      />
+      <details className="mt-2">
+        <summary className="cursor-pointer text-xs text-muted-foreground">Diagram source</summary>
+        <CodeBlock language="mermaid" value={source} />
+      </details>
+    </figure>
+  )
+}
+
 /**
  * The single markdown renderer.
  *
@@ -57,6 +111,10 @@ export function Markdown({ children, allowHtml = false, fileLinks, className }: 
         components={{
           code({ className: codeClass, children: codeChildren, ...props }: any) {
             const match = /language-(\w+)/.exec(codeClass || "")
+
+            if (!props.inline && match?.[1] === "mermaid") {
+              return <MermaidBlock source={String(codeChildren).replace(/\n$/, "")} />
+            }
 
             if (!props.inline && match) {
               return (

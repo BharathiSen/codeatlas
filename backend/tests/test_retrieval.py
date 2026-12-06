@@ -26,9 +26,10 @@ class FakeQdrant:
         self.deleted: list = []
         self.dense_results: list = []
         self.keyword_results: list = []
+        self.queried: list = []
 
     async def get_collections(self):
-        return SimpleNamespace(collections=[SimpleNamespace(name="codeatlas_chunks")])
+        return SimpleNamespace(collections=[SimpleNamespace(name="codeatlas_chunks_v2")])
 
     async def create_collection(self, **_):
         return None
@@ -36,20 +37,17 @@ class FakeQdrant:
     async def create_payload_index(self, **_):
         return None
 
-    async def scroll(self, *, scroll_filter=None, **kwargs):
-        # Keyword search path — identified by the caller asking for vectors off
-        # and payload on, with a text condition present.
-        conditions = getattr(scroll_filter, "must", []) or []
-        is_keyword = any(getattr(c, "key", None) == "text" for c in conditions)
-        if is_keyword:
-            return self.keyword_results, None
-
+    async def scroll(self, **_):
         points = [
             SimpleNamespace(id=i, payload=p) for i, p in enumerate(self.points)
         ]
         return points, None
 
-    async def query_points(self, **_):
+    async def query_points(self, *, using=None, **_):
+        # The BM25 arm queries the named sparse vector; the dense arm the default.
+        self.queried.append(using)
+        if using == retrieval.SPARSE_VECTOR:
+            return SimpleNamespace(points=self.keyword_results)
         return SimpleNamespace(points=self.dense_results)
 
     async def upsert(self, *, points, **_):
@@ -62,11 +60,13 @@ class FakeQdrant:
         return SimpleNamespace(count=len(self.points))
 
 
-def make_service(fake: FakeQdrant) -> RetrievalService:
+def make_service(fake: FakeQdrant, *, sparse: bool = True) -> RetrievalService:
     service = RetrievalService.__new__(RetrievalService)
     service._client = fake
-    service._collection = "codeatlas_chunks"
+    service._collection = "codeatlas_chunks_v2"
     service._ready = True
+    service._sparse = sparse
+    service._indexing = {}
     return service
 
 
@@ -224,3 +224,142 @@ class TestHybridFusion:
         assert result.symbol == "validate_session"
         assert result.start_line == 1
         assert result.score > 0
+
+    @pytest.mark.asyncio
+    async def test_one_file_cannot_fill_the_results(self):
+        """A test file matching ten ways must not bury the one chunk that implements it."""
+        fake = FakeQdrant()
+        fake.dense_results = [hit(i, "tests/test_cli.py", f"test_{i}") for i in range(4)] + [
+            hit(10, "src/cli.py", "invoke")
+        ]
+
+        results = await make_service(fake).search("o/r", "invoke", limit=5)
+
+        assert [r.path for r in results][:3] == ["tests/test_cli.py", "tests/test_cli.py", "src/cli.py"]
+        assert len(results) == 5, "capped chunks are deferred, not dropped"
+
+
+class TestSearchModes:
+    """The ablation switch: each arm alone, so the eval can measure what fusion adds."""
+
+    @pytest.mark.asyncio
+    async def test_dense_mode_never_queries_bm25(self):
+        fake = FakeQdrant()
+        fake.keyword_results = [hit(9, "z.py", "zeta")]
+
+        results = await make_service(fake).search("o/r", "zeta", mode="dense")
+
+        assert results == []
+        assert retrieval.SPARSE_VECTOR not in fake.queried
+
+    @pytest.mark.asyncio
+    async def test_keyword_mode_never_embeds(self, monkeypatch):
+        async def fail(_query):
+            raise AssertionError("keyword mode must not embed the query")
+
+        monkeypatch.setattr(retrieval, "embed_query", fail)
+        fake = FakeQdrant()
+        fake.keyword_results = [hit(9, "z.py", "zeta")]
+
+        results = await make_service(fake).search("o/r", "zeta", mode="keyword")
+
+        assert [r.symbol for r in results] == ["zeta"]
+
+    @pytest.mark.asyncio
+    async def test_a_collection_without_bm25_searches_dense_only(self):
+        """A pre-BM25 collection keeps serving rather than failing every search."""
+        fake = FakeQdrant()
+        fake.dense_results = [hit(1, "a.py", "alpha")]
+        fake.keyword_results = [hit(9, "z.py", "zeta")]
+
+        results = await make_service(fake, sparse=False).search("o/r", "alpha zeta")
+
+        assert [r.symbol for r in results] == ["alpha"]
+        assert fake.queried == [None]
+
+
+class TestLexicalEncoding:
+    def test_identifiers_split_on_case_and_underscores(self):
+        assert {"send", "file", "sendfile"} <= set(retrieval.lexical_tokens("res.sendFile"))
+        assert {"make", "context", "make_context"} <= set(retrieval.lexical_tokens("make_context"))
+
+    def test_question_words_carry_no_weight(self):
+        assert retrieval.lexical_tokens("how does the parser work") == ["parser", "work"]
+
+    def test_query_terms_match_document_terms(self):
+        """Query and stored chunk must hash a term to the same index, every process."""
+        doc_indices, _ = retrieval.sparse_document("def validate_session(token): ...")
+        query_indices, _ = retrieval.sparse_query("validate_session")
+
+        assert set(query_indices) <= set(doc_indices)
+
+    def test_repeated_terms_saturate(self):
+        """BM25's point over raw counts: the tenth mention adds far less than the first."""
+        once = dict(zip(*retrieval.sparse_document("token")))
+        often = dict(zip(*retrieval.sparse_document("token " * 10)))
+        index = retrieval.sparse_query("token")[0][0]
+
+        assert once[index] < often[index] < 10 * once[index]
+
+    @pytest.mark.asyncio
+    async def test_indexing_stores_a_bm25_vector_beside_the_dense_one(self):
+        fake = FakeQdrant()
+        await make_service(fake).index_repository("o/r", REPO_BLOB)
+
+        vector = fake.upserted[0].vector
+        assert set(vector) == {"", retrieval.SPARSE_VECTOR}
+        assert vector[retrieval.SPARSE_VECTOR].indices
+
+    @pytest.mark.asyncio
+    async def test_a_collection_without_bm25_stores_dense_only(self):
+        fake = FakeQdrant()
+        await make_service(fake, sparse=False).index_repository("o/r", REPO_BLOB)
+
+        assert isinstance(fake.upserted[0].vector, list)
+
+
+class TestIndexingInProgress:
+    """A partial index must never be presented, or searched, as a finished one."""
+
+    @pytest.mark.asyncio
+    async def test_status_reports_progress_and_not_indexed_while_building(self, monkeypatch):
+        fake = FakeQdrant()
+        service = make_service(fake)
+        seen = []
+
+        async def slow_embed(texts, **_):
+            # Mid-index: some points may exist, yet the index is not complete.
+            fake.points = [{"path": "x"}]
+            seen.append(await service.status("o/r"))
+            return [[0.1] * 8 for _ in texts]
+
+        monkeypatch.setattr(retrieval, "embed_texts", slow_embed)
+        await service.index_repository("o/r", REPO_BLOB)
+
+        assert seen and seen[0]["indexed"] is False
+        assert seen[0]["progress"]["total"] > 0
+        finished = await service.status("o/r")
+        assert finished["indexed"] is True and "progress" not in finished
+
+    @pytest.mark.asyncio
+    async def test_search_defers_to_the_fallback_while_building(self):
+        fake = FakeQdrant()
+        fake.dense_results = [hit(1, "a.py", "alpha")]
+        service = make_service(fake)
+        service._indexing["o/r"] = {"done": 8, "total": 64}
+
+        assert await service.search("o/r", "alpha") == []
+        assert fake.queried == [], "a partial index is not even queried"
+
+    @pytest.mark.asyncio
+    async def test_a_failed_index_clears_its_marker(self, monkeypatch):
+        """Otherwise one embedding outage would disable search for that repository."""
+        async def broken(texts, **_):
+            raise RuntimeError("embedding provider down")
+
+        monkeypatch.setattr(retrieval, "embed_texts", broken)
+        service = make_service(FakeQdrant())
+
+        with pytest.raises(RuntimeError):
+            await service.index_repository("o/r", REPO_BLOB)
+        assert "o/r" not in service._indexing

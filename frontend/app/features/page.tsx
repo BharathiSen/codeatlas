@@ -1,7 +1,43 @@
 import type { Metadata } from "next"
 import { SiteShell } from "@/components/site/site-shell"
 import { CtaBand } from "@/components/site/cta-band"
-import { FEATURE_GROUPS } from "@/lib/site-content"
+import { FEATURE_GROUPS, RETRIEVAL_BENCHMARK } from "@/lib/site-content"
+
+type BenchmarkRow = (typeof RETRIEVAL_BENCHMARK.steps)[number]
+
+function BenchmarkTable({ caption, rows }: { caption: string; rows: BenchmarkRow[] }) {
+  const best = rows[rows.length - 1]
+  return (
+    <div className="overflow-x-auto rounded-xl border border-border">
+      <table className="w-full text-left text-[13px]">
+        <caption className="border-b border-border px-4 py-2.5 text-left font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
+          {caption}
+        </caption>
+        <thead>
+          <tr className="text-muted-foreground">
+            <th className="px-4 py-2 font-medium">Configuration</th>
+            <th className="px-4 py-2 text-right font-medium">Recall@1</th>
+            <th className="px-4 py-2 text-right font-medium">Recall@5</th>
+            <th className="px-4 py-2 text-right font-medium">MRR</th>
+          </tr>
+        </thead>
+        <tbody className="font-mono">
+          {rows.map((row) => (
+            <tr
+              key={row.label}
+              className={`border-t border-border ${row === best ? "text-foreground" : "text-muted-foreground"}`}
+            >
+              <td className="px-4 py-2 font-sans">{row.label}</td>
+              <td className="px-4 py-2 text-right">{row.recall1.toFixed(1)}%</td>
+              <td className="px-4 py-2 text-right">{row.recall5.toFixed(1)}%</td>
+              <td className="px-4 py-2 text-right">{row.mrr.toFixed(3)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
 
 export const metadata: Metadata = {
   title: "Features - CodeAtlas",
@@ -54,6 +90,28 @@ export default function FeaturesPage() {
           </div>
         </section>
       ))}
+
+      <section className="mx-auto max-w-[1120px] border-t border-border px-6 py-14 lg:px-8">
+        <div className="grid grid-cols-1 gap-8 md:grid-cols-[280px_1fr] md:gap-12">
+          <div>
+            <div className="mb-2 font-mono text-xs text-primary">05 — Evidence</div>
+            <h2 className="m-0 mb-2.5 font-head text-[26px] font-semibold tracking-[-0.01em] text-foreground">
+              How retrieval works, measured
+            </h2>
+            <p className="m-0 text-sm leading-relaxed text-muted-foreground">
+              {RETRIEVAL_BENCHMARK.questions} labelled questions over{" "}
+              {RETRIEVAL_BENCHMARK.repos.join(" and ")}, pinned to exact commits and re-run in CI.
+              A question scores when the file that answers it is among the first results. Each
+              change below was kept only because it moved these numbers.
+            </p>
+          </div>
+
+          <div className="space-y-6">
+            <BenchmarkTable caption="Each row adds one change" rows={RETRIEVAL_BENCHMARK.steps} />
+            <BenchmarkTable caption="Each search arm alone, final pipeline" rows={RETRIEVAL_BENCHMARK.arms} />
+          </div>
+        </div>
+      </section>
 
       <div className="border-t border-border pt-14">
         <CtaBand title="See it against your own repository." />

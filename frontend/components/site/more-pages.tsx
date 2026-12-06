@@ -75,13 +75,13 @@ function Preview({ kind }: { kind: (typeof MORE_PAGES)[number]["preview"] }) {
       <div className="mb-1.5 flex items-baseline justify-between">
         <span className="text-[9px] text-faint">Today</span>
       </div>
-      <div className="mb-2 font-mono text-[11px] text-foreground">312 / 1,000</div>
+      <div className="mb-2 font-mono text-[11px] text-foreground">19 left · 20/day</div>
       <div className="h-1.5 overflow-hidden rounded-full bg-surface-raised">
-        <div className="h-full w-[31%] rounded-full bg-gradient-to-r from-[#8b5cf6] to-[#7c3aed]" />
+        <div className="h-full w-[95%] rounded-full bg-gradient-to-r from-[#8b5cf6] to-[#7c3aed]" />
       </div>
       <div className="mt-2 flex items-center gap-1.5">
         <span className="h-1 w-1 rounded-full bg-primary" />
-        <span className="text-[9px] text-faint">Using fallback key</span>
+        <span className="text-[9px] text-faint">100/day signed in</span>
       </div>
     </div>
   )

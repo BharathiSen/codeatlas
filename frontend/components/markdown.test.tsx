@@ -1,7 +1,19 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { render, screen } from "@testing-library/react"
 import { Markdown } from "./markdown"
+
+/*
+ * mermaid is loaded on demand and draws with real browser layout APIs jsdom does
+ * not have, so the module is replaced: these tests pin the wiring — a valid
+ * diagram is drawn, an invalid one stays readable as code — not mermaid itself.
+ */
+const mermaid = vi.hoisted(() => ({
+  initialize: vi.fn(),
+  parse: vi.fn(),
+  render: vi.fn(),
+}))
+vi.mock("mermaid", () => ({ default: mermaid }))
 
 const links = { username: "owner", repo: "name" }
 
@@ -91,5 +103,39 @@ describe("Markdown — rendering", () => {
     render(<Markdown allowHtml>{"<strong>bold</strong>"}</Markdown>)
 
     expect(screen.getByText("bold").tagName).toBe("STRONG")
+  })
+})
+
+describe("Markdown — mermaid diagrams", () => {
+  const diagram = "```mermaid\ngraph TD\n  A[Request] --> B{Allowed?}\n```"
+
+  afterEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it("draws a valid mermaid block as a diagram", async () => {
+    mermaid.parse.mockResolvedValue({ diagramType: "flowchart-v2" })
+    mermaid.render.mockResolvedValue({ svg: '<svg data-testid="mermaid-svg"></svg>' })
+
+    render(<Markdown>{diagram}</Markdown>)
+
+    expect(await screen.findByTestId("mermaid-svg")).toBeInTheDocument()
+    expect(mermaid.initialize).toHaveBeenCalledWith(
+      expect.objectContaining({ startOnLoad: false, securityLevel: "strict" })
+    )
+    // The source stays one click away, for copying or checking the diagram.
+    expect(screen.getByText("Diagram source")).toBeInTheDocument()
+  })
+
+  it("keeps an invalid mermaid block readable as code", async () => {
+    mermaid.parse.mockResolvedValue(false)
+
+    render(<Markdown>{diagram}</Markdown>)
+
+    await vi.waitFor(() => expect(mermaid.parse).toHaveBeenCalled())
+    expect(mermaid.render).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("mermaid-svg")).toBeNull()
+    // The code block splits source across highlighted spans, so read it whole.
+    expect(document.body.textContent).toContain("A[Request] --> B{Allowed?}")
   })
 })
