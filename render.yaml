@@ -162,10 +162,16 @@ services:
     runtime: python
     rootDir: backend
     plan: free
-    buildCommand: pip install -r requirements.txt
+    # The lock, not the ranges: with only `>=` ranges every deploy resolved
+    # whatever was newest that day, untested by CI.
+    buildCommand: pip install -r requirements.lock
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /ping
     envVars:
+      # Same minor as CI and the backend image. Unset, Render picks its own
+      # default — Python 3.14.3 on 2026-12-06, against a suite tested on 3.11.
+      - key: PYTHON_VERSION
+        value: "3.11.18"
       - key: GEMINI_API_KEY
         sync: false
       - key: INGEST_SERVICE_TOKEN

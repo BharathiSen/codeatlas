@@ -63,7 +63,7 @@ Three properties follow:
 ## Architecture
 
 <div align="center">
-  <img src="docs/architecture.svg" alt="CodeAtlas architecture — browser clients, the Next.js API orchestration layer, the control plane, the Python FastAPI retrieval service, Redis, PostgreSQL, Qdrant, external GitHub and Gemini APIs, and the end-to-end question flow" width="100%" />
+  <img src="docs/codeatlas-arch.png" alt="CodeAtlas architecture — browser clients, the Next.js API orchestration layer, the control plane, the Python FastAPI retrieval service, Redis, PostgreSQL, Qdrant, external GitHub and Gemini APIs, and the end-to-end question flow" width="100%" />
 </div>
 
 **Two services, three stores, one external vector database.**

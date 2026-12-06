@@ -1,6 +1,5 @@
 import RepoLayout from "@/components/repo-layout"
-import { CtaBand } from "@/components/site/cta-band"
-import { SiteShell } from "@/components/site/site-shell"
+import { StatusPage } from "@/components/site/status-page"
 import { fetchRepoData, RepoNotFoundError } from "@/lib/github"
 import { logger } from "@/lib/logger"
 import { Metadata } from "next"
@@ -43,14 +42,10 @@ export default async function RepoPage({ params }: RepoPageProps) {
       { prefix: "GitHub" }
     )
     return (
-      <SiteShell>
-        <div className="pt-20 lg:pt-24">
-          <CtaBand
-            title={`Couldn't load ${username}/${repo} right now`}
-            description="GitHub didn't respond as expected. The problem is on our side, not with the repository — please try again in a few minutes."
-          />
-        </div>
-      </SiteShell>
+      <StatusPage
+        title={`Couldn't load ${username}/${repo} right now`}
+        description="GitHub didn't respond as expected. The problem is on our side, not with the repository — please try again in a few minutes."
+      />
     )
   }
 

@@ -1,0 +1,129 @@
+name: Production probe
+
+# The deployment fails quietly. On 2026-12-06 the live demo answered every
+# repository with a 404 because the GitHub token had expired, and retrieval had
+# been off because the vector store was never configured — the fallback kept
+# answering, so nothing surfaced either (D-50). This workflow is the alarm: a
+# failed run emails the repository owner.
+#
+# Configuration (Settings → Secrets and variables → Actions):
+#   variables  PROBE_WEB_URL   public origin of codeatlas-web, no trailing slash
+#              PROBE_API_URL   public origin of codeatlas-ingest-api
+#              PROBE_REPO      optional; an indexed owner/name (default expressjs/cors)
+#   secret     INGEST_SERVICE_TOKEN   same value as on both Render services
+
+on:
+  schedule:
+    # Daily probe, 03:30 UTC (09:00 IST).
+    - cron: "30 3 * * *"
+    # Keep-warm: every 10 minutes, 02:00–17:59 UTC (07:30–23:30 IST). Render Free
+    # sleeps a service after 15 idle minutes and allows 750 instance-hours a month
+    # per workspace. Only the web service is pinged, 16 h/day ≈ 496 h/month,
+    # leaving ~250 h for the backend, which wakes on the landing page's warm-up
+    # ping (D-47). Pinging both, or around the clock, would exhaust the allowance
+    # and Render would suspend every free service until the month turns.
+    - cron: "*/10 2-17 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-${{ github.event.schedule || 'manual' }}
+  cancel-in-progress: false
+
+jobs:
+  keep-warm:
+    name: Keep the web service warm
+    if: github.event.schedule == '*/10 2-17 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping the landing page
+        env:
+          WEB_URL: ${{ vars.PROBE_WEB_URL }}
+        run: |
+          if [ -z "$WEB_URL" ]; then
+            echo "PROBE_WEB_URL is not set; nothing to keep warm."
+            exit 0
+          fi
+          # A cold start takes ~1–1.5 min; a warm service answers at once.
+          curl -s -o /dev/null -w 'landing page: HTTP %{http_code} in %{time_total}s\n' \
+            --max-time 150 --retry 2 --retry-all-errors "$WEB_URL/" || true
+
+  probe:
+    name: Demo flow works end to end
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Probe
+        env:
+          WEB_URL: ${{ vars.PROBE_WEB_URL }}
+          API_URL: ${{ vars.PROBE_API_URL }}
+          PROBE_REPO: ${{ vars.PROBE_REPO || 'expressjs/cors' }}
+          SERVICE_TOKEN: ${{ secrets.INGEST_SERVICE_TOKEN }}
+        run: |
+          set -uo pipefail
+          failures=0
+          pass() { echo "✅ $1"; echo "- ✅ $1" >> "$GITHUB_STEP_SUMMARY"; }
+          fail() { echo "::error::$1"; echo "- ❌ $1" >> "$GITHUB_STEP_SUMMARY"; failures=$((failures + 1)); }
+
+          if [ -z "$WEB_URL" ] || [ -z "$API_URL" ] || [ -z "$SERVICE_TOKEN" ]; then
+            echo "::error::Set the PROBE_WEB_URL and PROBE_API_URL variables and the INGEST_SERVICE_TOKEN secret — see the header of probe.yml"
+            exit 1
+          fi
+
+          # Free services sleep; give each up to ~3 minutes to wake.
+          wake() {
+            for _ in $(seq 1 18); do
+              [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$1")" = "200" ] && return 0
+              sleep 10
+            done
+            return 1
+          }
+
+          echo "## Probe of $PROBE_REPO" >> "$GITHUB_STEP_SUMMARY"
+
+          # 1. The web app serves.
+          if wake "$WEB_URL/"; then pass "Web app serves"; else fail "Web app did not answer 200 within 3 minutes"; fi
+
+          # 2. The GitHub token is alive. An expired token made every repository
+          #    page a 404 (D-50); this is the cheapest call that uses it.
+          owner="${PROBE_REPO%%/*}"
+          body=$(curl -s --max-time 60 "$WEB_URL/api/github-user?username=$owner")
+          if [ "$(echo "$body" | jq -r '.success' 2>/dev/null)" = "true" ]; then
+            pass "GitHub token works"
+          else
+            fail "GitHub lookup failed — check GITHUB_TOKEN on codeatlas-web: $(echo "$body" | head -c 200)"
+          fi
+
+          # 3. The backend serves.
+          if wake "$API_URL/ping"; then pass "Backend serves"; else fail "Backend /ping did not answer 200 within 3 minutes"; fi
+
+          # 4. The vector store is reachable and the demo repository is indexed.
+          body=$(curl -s --max-time 60 "$API_URL/index/status?repo=$PROBE_REPO")
+          available=$(echo "$body" | jq -r '.data.available' 2>/dev/null)
+          indexed=$(echo "$body" | jq -r '.data.indexed' 2>/dev/null)
+          if [ "$available" != "true" ]; then
+            fail "Vector store unavailable — check QDRANT_URL / QDRANT_API_KEY and that the Qdrant cluster still exists (L15)"
+          elif [ "$indexed" != "true" ]; then
+            fail "$PROBE_REPO is not indexed — map it once on the live site"
+          else
+            pass "Vector store reachable, $PROBE_REPO indexed ($(echo "$body" | jq -r '.data.chunks') chunks)"
+          fi
+
+          # 5. A real hybrid search returns chunks. This exercises the embedding
+          #    call and a Qdrant query — and that daily query is what keeps a free
+          #    Qdrant Cloud cluster from being suspended for inactivity.
+          payload=$(jq -n --arg repo "$PROBE_REPO" '{repo: $repo, query: "What does this project do?", limit: 3}')
+          body=$(curl -s --max-time 90 -X POST "$API_URL/search/" \
+            -H "content-type: application/json" -H "x-service-token: $SERVICE_TOKEN" -d "$payload")
+          chunks=$(echo "$body" | jq -r '.data.chunks | length' 2>/dev/null)
+          if [ -n "$chunks" ] && [ "$chunks" -ge 1 ] 2>/dev/null; then
+            pass "Search returned $chunks chunks"
+          else
+            fail "Search returned no chunks: $(echo "$body" | head -c 200)"
+          fi
+
+          [ "$failures" -eq 0 ] || { echo "$failures check(s) failed"; exit 1; }

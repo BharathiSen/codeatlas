@@ -78,11 +78,29 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements.lock
+
+      # requirements.txt holds the ranges a person edits; requirements.lock is what
+      # CI, Docker and Render install. Recompiling over a copy of the lock keeps
+      # every existing pin (uv prefers them), so this fails only when the two
+      # files disagree — never because upstream published a release.
+      - name: Lock file matches requirements.txt
+        run: |
+          set -euo pipefail
+          pip install uv
+          cp requirements.lock /tmp/requirements.lock
+          uv pip compile requirements.txt --quiet --python-version 3.11 \
+            --python-platform x86_64-manylinux_2_28 \
+            --custom-compile-command "uv pip compile requirements.txt --python-version 3.11 --python-platform x86_64-manylinux_2_28 -o requirements.lock" \
+            -o /tmp/requirements.lock
+          if ! diff -u requirements.lock /tmp/requirements.lock; then
+            echo "::error::backend/requirements.lock is stale — regenerate it with the command in its header"
+            exit 1
+          fi
 
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt
+          pip install -r requirements.lock
           pip install pytest pytest-asyncio
 
       - name: Import check
@@ -213,12 +231,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements.lock
 
       - name: Install dependencies
         working-directory: backend
         run: |
-          pip install -r requirements.txt
+          pip install -r requirements.lock
           pip install fastembed
 
       # Cache the ONNX model (~130 MB) so only the first run pays for it.

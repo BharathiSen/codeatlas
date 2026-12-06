@@ -55,7 +55,28 @@ const jetbrainsMono = localFont({
   ],
 })
 
+/*
+ * Link previews (LinkedIn, Slack, X) need absolute URLs for og:image, so the
+ * metadata needs this deployment's origin. A missing or malformed value must not
+ * take every page down with an `Invalid URL` at module load.
+ */
+function siteUrl(): URL {
+  try {
+    return new URL(process.env.NEXT_PUBLIC_APP_URL ?? "")
+  } catch {
+    return new URL("http://localhost:3001")
+  }
+}
+
+/*
+ * Vercel's analytics scripts are served by Vercel's edge at /_vercel/*. On any
+ * other host — this deployment runs on Render — both requests 404 in every
+ * visitor's console. Vercel sets VERCEL=1 for its own builds and functions.
+ */
+const onVercel = process.env.VERCEL === "1"
+
 export const metadata: Metadata = {
+  metadataBase: siteUrl(),
   title: "CodeAtlas - AI-Powered Repository Intelligence Platform",
   description:
     "CodeAtlas turns any repository into navigable intelligence — architecture, dependencies and code paths explained by AI.",
@@ -95,8 +116,12 @@ export default function RootLayout({
       <body className={`${ibmPlexSans.variable} ${bricolage.variable} ${jetbrainsMono.variable} font-sans antialiased`}>
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false} disableTransitionOnChange>
           {children}
-          <Analytics />
-          <SpeedInsights />
+          {onVercel && (
+            <>
+              <Analytics />
+              <SpeedInsights />
+            </>
+          )}
         </ThemeProvider>
 
         {/* Optional analytics — set NEXT_PUBLIC_RYBBIT_SITE_ID to enable for your own CodeAtlas deployment */}
