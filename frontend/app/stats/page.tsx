@@ -1,5 +1,7 @@
 import type { Metadata } from "next"
+import Link from "next/link"
 import { SiteShell } from "@/components/site/site-shell"
+import { CtaBand } from "@/components/site/cta-band"
 import { FALLBACK_REASONS, readDailyStats, type DayStats } from "@/lib/metrics"
 
 export const metadata: Metadata = {
@@ -72,11 +74,11 @@ function Week({ days }: { days: DayStats[] }) {
  * which is the claim this page exists to back.
  */
 export default async function StatsPage() {
-  const days = await readDailyStats(7)
-  const today = days?.[0]
-  const fallbacks = today
-    ? FALLBACK_REASONS.filter((reason) => today.fallbacks[reason] > 0)
-        .map((reason) => `${today.fallbacks[reason]} ${FALLBACK_LABELS[reason]}`)
+  const stats = await readDailyStats(7)
+  const total = stats?.total
+  const fallbacks = total
+    ? FALLBACK_REASONS.filter((reason) => total.fallbacks[reason] > 0)
+        .map((reason) => `${total.fallbacks[reason]} ${FALLBACK_LABELS[reason]}`)
         .join(" · ")
     : ""
 
@@ -85,7 +87,7 @@ export default async function StatsPage() {
       <section className="mx-auto max-w-[760px] px-6 pb-10 pt-20 text-center lg:pt-24">
         <div className="mb-3.5 font-mono text-xs uppercase tracking-[0.08em] text-primary">Stats</div>
         <h1 className="m-0 mb-4 font-head text-[clamp(32px,5.5vw,48px)] font-extrabold leading-[1.05] tracking-[-0.03em] text-foreground">
-          How it is behaving, today.
+          How it is behaving, this week.
         </h1>
         <p className="m-0 text-base leading-relaxed text-muted-foreground">
           Counted on every answer: whether retrieval grounded it or the whole repository did,
@@ -94,23 +96,39 @@ export default async function StatsPage() {
       </section>
 
       <section className="mx-auto max-w-[1120px] space-y-6 border-t border-border px-6 py-14 lg:px-8">
-        {!days || !today ? (
+        {!stats || !total ? (
           <p className="m-0 text-center text-sm text-muted-foreground">
             Metrics are unavailable right now. Answering does not depend on them.
           </p>
+        ) : total.answers === 0 ? (
+          // A free-tier demo can go a week without traffic. A table of zeros reads
+          // as a broken page; say what happened and offer the way to change it.
+          <>
+            <p className="m-0 text-center text-sm text-muted-foreground">
+              No answers in the last 7 days. Retrieval quality is measured offline as well — see{" "}
+              <Link href="/features" className="text-primary underline-offset-4 hover:underline">
+                how retrieval is measured
+              </Link>
+              .
+            </p>
+            <CtaBand
+              title="Be the first answer this week"
+              description="Map a public repository and ask it a question. It will show up here."
+            />
+          </>
         ) : (
           <>
             <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border md:grid-cols-4">
-              <Tile label="Answers today" value={String(today.answers)} />
+              <Tile label="Answers, 7 days" value={String(total.answers)} />
               <Tile
                 label="Grounded by retrieval"
-                value={share(today.retrievalUsed, today.answers)}
+                value={share(total.retrievalUsed, total.answers)}
                 note={fallbacks ? `Fallbacks: ${fallbacks}` : undefined}
               />
-              <Tile label="Served from cache" value={share(today.cached, today.answers)} />
-              <Tile label="Latency p50 / p95" value={seconds(today.p50Ms)} note={`p95 ${seconds(today.p95Ms)}`} />
+              <Tile label="Served from cache" value={share(total.cached, total.answers)} />
+              <Tile label="Latency p50 / p95" value={seconds(total.p50Ms)} note={`p95 ${seconds(total.p95Ms)}`} />
             </div>
-            <Week days={days} />
+            <Week days={stats.days} />
             <p className="m-0 text-xs text-muted-foreground">
               Latency is measured from request to complete answer, including model time. Counters
               are kept for a week and are best-effort: a metrics outage never delays an answer.

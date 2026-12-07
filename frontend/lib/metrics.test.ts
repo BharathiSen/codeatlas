@@ -82,7 +82,7 @@ describe("answer metrics", () => {
       cached: false, retrieval: { used: false, reason: "no_matches" }, latencyMs: 3000, promptTokens: 4000,
     })
 
-    const [today] = (await readDailyStats(1))!
+    const { days: [today] } = (await readDailyStats(1))!
 
     expect(today.answers).toBe(3)
     expect(today.cached).toBe(1)
@@ -91,6 +91,30 @@ describe("answer metrics", () => {
     expect(today.fallbacks.unavailable).toBe(0)
     expect(today.promptTokens).toBe(4900)
     expect(today.p50Ms).toBe(1200)
+  })
+
+  it("totals the window, with percentiles over every day's samples", async () => {
+    const yesterday = `metrics:${new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)}`
+    store.hashes.set(yesterday, new Map([["answers", 2], ["cached", 1], ["retrieval_used", 1], ["fallback_unavailable", 1]]))
+    store.lists.set(`${yesterday}:latency`, ["100", "200"])
+    await recordAnswer({ cached: false, retrieval: { used: true }, latencyMs: 300, promptTokens: 10 })
+
+    const { days, total } = (await readDailyStats(7))!
+
+    expect(days).toHaveLength(7)
+    expect(total.answers).toBe(3)
+    expect(total.cached).toBe(1)
+    expect(total.retrievalUsed).toBe(2)
+    expect(total.fallbacks.unavailable).toBe(1)
+    expect(total.p50Ms).toBe(200)
+    expect(total.p95Ms).toBe(300)
+  })
+
+  it("reports an empty window as zero answers and no latency", async () => {
+    const { total } = (await readDailyStats(7))!
+
+    expect(total.answers).toBe(0)
+    expect(total.p50Ms).toBeNull()
   })
 
   it("never throws when the store is down", async () => {

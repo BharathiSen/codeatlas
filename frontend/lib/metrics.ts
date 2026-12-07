@@ -85,8 +85,31 @@ export async function recordAnswer(record: AnswerRecord): Promise<void> {
   }
 }
 
-/** The last `days` days, newest first, or null when the store cannot be read. */
-export async function readDailyStats(days = 7): Promise<DayStats[] | null> {
+export interface WindowStats {
+  /** One entry per day, newest first. */
+  days: DayStats[];
+  /** The whole window; `day` names its range, percentiles span every sample. */
+  total: DayStats;
+}
+
+function toStats(day: string, counts: Record<string, string>, latencies: number[]): DayStats {
+  const count = (name: string) => Number(counts[name] ?? 0);
+  return {
+    day,
+    answers: count('answers'),
+    cached: count('cached'),
+    retrievalUsed: count('retrieval_used'),
+    fallbacks: Object.fromEntries(
+      FALLBACK_REASONS.map((reason) => [reason, count(`fallback_${reason}`)])
+    ) as Record<RetrievalReportedReason, number>,
+    promptTokens: count('prompt_tokens'),
+    p50Ms: percentile(latencies, 50),
+    p95Ms: percentile(latencies, 95),
+  };
+}
+
+/** The last `days` days and their total, or null when the store cannot be read. */
+export async function readDailyStats(days = 7): Promise<WindowStats | null> {
   try {
     const redis = await RedisCacheManager.getClient();
     const today = Date.now();
@@ -99,24 +122,20 @@ export async function readDailyStats(days = 7): Promise<DayStats[] | null> {
     }
     const results = (await pipeline.exec()) ?? [];
 
-    return keys.map((key, i) => {
+    const totals: Record<string, string> = {};
+    const allLatencies: number[] = [];
+
+    const perDay = keys.map((key, i) => {
       const counts = (results[i * 2]?.[1] ?? {}) as Record<string, string>;
       const latencies = ((results[i * 2 + 1]?.[1] ?? []) as string[]).map(Number);
-      const count = (name: string) => Number(counts[name] ?? 0);
-
-      return {
-        day: key.slice('metrics:'.length),
-        answers: count('answers'),
-        cached: count('cached'),
-        retrievalUsed: count('retrieval_used'),
-        fallbacks: Object.fromEntries(
-          FALLBACK_REASONS.map((reason) => [reason, count(`fallback_${reason}`)])
-        ) as Record<RetrievalReportedReason, number>,
-        promptTokens: count('prompt_tokens'),
-        p50Ms: percentile(latencies, 50),
-        p95Ms: percentile(latencies, 95),
-      };
+      for (const [field, value] of Object.entries(counts)) {
+        totals[field] = String(Number(totals[field] ?? 0) + Number(value));
+      }
+      allLatencies.push(...latencies);
+      return toStats(key.slice('metrics:'.length), counts, latencies);
     });
+
+    return { days: perDay, total: toStats(`last ${days} days`, totals, allLatencies) };
   } catch (error) {
     logger.warn(
       `Metrics unavailable: ${error instanceof Error ? error.message : 'unknown'}`,
