@@ -13,6 +13,8 @@
  * excerpts — see D-18.
  */
 
+import { MERMAID_LABEL_RULE } from "./mermaid";
+
 export type InsightKind =
   | "architecture"
   | "modules"
@@ -50,6 +52,7 @@ GROUNDING RULES (apply to every section):
   implementation, a patch, or a file the project does not have.
 - Use GitHub-flavoured markdown. Start directly with the first heading — no
   preamble, no "here is your…".
+- ${MERMAID_LABEL_RULE}
 `
 
 export const INSIGHTS: Record<InsightKind, InsightDefinition> = {

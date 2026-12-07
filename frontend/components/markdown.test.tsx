@@ -15,6 +15,9 @@ const mermaid = vi.hoisted(() => ({
 }))
 vi.mock("mermaid", () => ({ default: mermaid }))
 
+const push = vi.hoisted(() => vi.fn())
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
+
 const links = { username: "owner", repo: "name" }
 
 describe("Markdown — file citations", () => {
@@ -35,6 +38,38 @@ describe("Markdown — file citations", () => {
     render(<Markdown fileLinks={links}>{"Check `package.json`."}</Markdown>)
 
     expect(screen.getByRole("link", { name: "package.json" })).toBeInTheDocument()
+  })
+
+  it("carries a cited line range to the viewer", () => {
+    render(<Markdown fileLinks={links}>{"See `lib/index.js:37-52` and `lib/a.ts:L9`."}</Markdown>)
+
+    expect(screen.getByRole("link", { name: "lib/index.js:37-52" }))
+      .toHaveAttribute("href", "/owner/name?file=lib%2Findex.js&lines=37-52")
+    expect(screen.getByRole("link", { name: "lib/a.ts:L9" }))
+      .toHaveAttribute("href", "/owner/name?file=lib%2Fa.ts&lines=9")
+  })
+
+  it("navigates client-side, so the conversation survives the click", () => {
+    // A plain <a href> reloads the page and drops the assistant's state. A
+    // client-side link is cancelled by the router instead of followed.
+    render(<Markdown fileLinks={links}>{"See `lib/session.ts`."}</Markdown>)
+
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })
+    screen.getByRole("link", { name: "lib/session.ts" }).dispatchEvent(click)
+
+    expect(click.defaultPrevented).toBe(true)
+    expect(push).toHaveBeenCalledWith("/owner/name?file=lib%2Fsession.ts", { scroll: false })
+  })
+
+  it("leaves a modified click to the browser, so open-in-new-tab works", () => {
+    push.mockClear()
+    render(<Markdown fileLinks={links}>{"See `lib/session.ts`."}</Markdown>)
+
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ctrlKey: true })
+    screen.getByRole("link", { name: "lib/session.ts" }).dispatchEvent(click)
+
+    expect(click.defaultPrevented).toBe(false)
+    expect(push).not.toHaveBeenCalled()
   })
 
   it("does not link code that merely looks like an identifier", () => {
@@ -127,12 +162,26 @@ describe("Markdown — mermaid diagrams", () => {
     expect(screen.getByText("Diagram source")).toBeInTheDocument()
   })
 
-  it("keeps an invalid mermaid block readable as code", async () => {
+  it("draws a diagram the model wrote invalidly, by quoting its labels", async () => {
+    // As written, `(Boolean, RegExp)` inside [...] is a syntax error.
+    mermaid.parse.mockImplementation(async (source: string) => source.includes('["'))
+    mermaid.render.mockResolvedValue({ svg: '<svg data-testid="mermaid-svg"></svg>' })
+
+    render(<Markdown>{["```mermaid", "graph TD", "  A[check origin (Boolean, RegExp)] --> B", "```"].join("\n")}</Markdown>)
+
+    expect(await screen.findByTestId("mermaid-svg")).toBeInTheDocument()
+    expect(mermaid.render).toHaveBeenCalledWith(
+      expect.any(String),
+      ["graph TD", '  A["check origin (Boolean, RegExp)"] --> B'].join("\n")
+    )
+  })
+
+  it("keeps an undrawable mermaid block readable as code, and says so", async () => {
     mermaid.parse.mockResolvedValue(false)
 
     render(<Markdown>{diagram}</Markdown>)
 
-    await vi.waitFor(() => expect(mermaid.parse).toHaveBeenCalled())
+    expect(await screen.findByText(/couldn.t be drawn/)).toBeInTheDocument()
     expect(mermaid.render).not.toHaveBeenCalled()
     expect(screen.queryByTestId("mermaid-svg")).toBeNull()
     // The code block splits source across highlighted spans, so read it whole.

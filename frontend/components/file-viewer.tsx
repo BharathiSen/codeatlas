@@ -11,6 +11,7 @@ import rehypeRaw from "rehype-raw"
 import remarkGfm from "remark-gfm"
 import { Button } from "@/components/ui/button"
 import { ZoomIn, ZoomOut, RotateCcw } from "lucide-react"
+import { languageForPath, parseLineRange, SourceView } from "@/components/code-block"
 
 // Dynamically import PDF components with no SSR
 // Notebook rendering is only needed for .ipynb files, which most repositories
@@ -339,44 +340,16 @@ export default function FileViewer({ repoData }: FileViewerProps) {
             )}
           </div>
         )
-      default: {
-        /*
-         * Source files render with a line-number gutter, because a citation like
-         * `lib/index.js:97` is only useful if line 97 can be found by looking.
-         *
-         * Two details matter. The gutter is `select-none`, so copying the file
-         * copies the code and not the numbers. And the content is `whitespace-pre`
-         * rather than `pre-wrap`: a wrapped long line occupies two rows while its
-         * number occupies one, which silently desynchronises the gutter from the
-         * code — the numbers would be wrong exactly where the line is interesting.
-         * Long lines scroll horizontally instead.
-         */
-        const lines = fileContent.split("\n")
-        const gutterWidth = `${String(lines.length).length + 1}ch`
-
+      default:
         return (
-          <div className="p-4 bg-card rounded-lg">
-            <pre className="overflow-x-auto font-mono text-sm leading-relaxed">
-              <code className="language-text block">
-                {lines.map((line, index) => (
-                  <span key={index} className="flex">
-                    <span
-                      aria-hidden="true"
-                      className="flex-none select-none pr-4 text-right tabular-nums text-faint"
-                      style={{ width: gutterWidth }}
-                    >
-                      {index + 1}
-                    </span>
-                    <span className="whitespace-pre text-muted-foreground">
-                      {line || " "}
-                    </span>
-                  </span>
-                ))}
-              </code>
-            </pre>
+          <div className="bg-card rounded-lg">
+            <SourceView
+              path={filePath}
+              value={fileContent}
+              highlight={parseLineRange(searchParams?.get("lines"), fileContent.split("\n").length)}
+            />
           </div>
         )
-      }
     }
   }
 
@@ -384,7 +357,9 @@ export default function FileViewer({ repoData }: FileViewerProps) {
     <div className="flex flex-col h-full bg-background">
       <div className="border-b bg-muted p-2 px-4 text-sm font-mono text-muted-foreground rounded-t-lg flex justify-between items-center">
         <span>{filePath}</span>
-        <span className="text-xs opacity-70 uppercase">{fileType}</span>
+        <span className="text-xs opacity-70 uppercase">
+          {fileType === "text" ? languageForPath(filePath) : fileType}
+        </span>
       </div>
       <ScrollArea className="flex-1">
         {renderContent()}

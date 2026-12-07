@@ -1,5 +1,6 @@
 import { logger } from "@/lib/logger";
 import { RedisCacheManager } from "./redis-cache-manager";
+import { MERMAID_LABEL_RULE } from "./mermaid";
 
 export interface GitIngestData {
   tree: string;
@@ -278,6 +279,7 @@ FORMAT GUIDELINES:
 - Include file paths when showing code (e.g., "From 'src/main.ts':")
 - Use bullet points or numbered lists for multi-step instructions
 - Make sure to enclose mermaid code in \`\`\`mermaid blocks
+- ${MERMAID_LABEL_RULE}
 
 RESPONSE LENGTH GUIDELINES:
 - For greetings: 1-2 lines with a friendly response
@@ -417,14 +419,16 @@ INSTRUCTIONS:
    would need to see. Never conclude that something does not exist in the
    repository merely because it was not retrieved — say "not in the retrieved
    excerpts" instead.
-4. Cite real paths in backticks, e.g. \`lib/session.ts\`, so they link.
+4. Cite real paths in backticks so they link, e.g. \`lib/session.ts\`. When a claim
+   rests on one excerpt, add its line range from the excerpt header, e.g.
+   \`lib/session.ts:40-58\`, so the citation opens at that code.
 5. Use CONVERSATION HISTORY to resolve pronouns and elliptical follow-ups.
 6. For architecture questions, include a mermaid diagram.
 
 FORMAT GUIDELINES:
 - Markdown. Fenced code blocks with a language tag.
 - Reference file paths as inline code so they become links.
-- Mermaid diagrams in \`\`\`mermaid blocks.
+- Mermaid diagrams in \`\`\`mermaid blocks. ${MERMAID_LABEL_RULE}
 
 Answer directly and concisely, and prefer accuracy over completeness.
 `;

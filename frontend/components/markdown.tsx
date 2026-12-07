@@ -1,10 +1,12 @@
 "use client"
 
 import { useEffect, useId, useState } from "react"
+import { useRouter } from "next/navigation"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import rehypeRaw from "rehype-raw"
 import { CodeBlock } from "@/components/code-block"
+import { repairMermaid } from "@/lib/mermaid"
 import { cn } from "@/lib/utils"
 
 interface MarkdownProps {
@@ -20,21 +22,57 @@ interface MarkdownProps {
 }
 
 /**
- * Does this inline-code span look like a path into the repository?
+ * Is this inline-code span a citation into the repository — a path, optionally
+ * with a line or line range (`lib/index.js:37`, `lib/index.js:37-52`, `:L37`)?
+ * Returns the path and range, or null.
  *
  * Deliberately conservative. A false positive turns prose into a dead link, so
  * the test requires a real extension and rejects anything with a URL scheme,
  * whitespace, or shell/expression punctuation. `lib/queries.ts` passes;
  * `useState()`, `npm run dev` and `https://x.dev/a.js` do not.
  */
-const FILE_PATH = /^[A-Za-z0-9._\-/]+\.[A-Za-z0-9]{1,10}$/
+const CITATION = /^([A-Za-z0-9._\-/]+\.[A-Za-z0-9]{1,10})(?::L?(\d+)(?:-L?(\d+))?)?$/
 
-function isRepoPath(text: string): boolean {
-  if (!FILE_PATH.test(text)) return false
-  if (text.includes("://")) return false
-  if (text.startsWith("/") || text.startsWith(".")) return false
+function parseCitation(text: string): { path: string; lines?: string } | null {
+  const match = CITATION.exec(text)
+  if (!match) return null
+  const [, path, start, end] = match
+  if (path.startsWith("/") || path.startsWith(".")) return null
   // A bare filename is linkable; anything deeper must not look like a domain.
-  return !/^[A-Za-z0-9-]+\.(com|dev|io|org|net|app)$/i.test(text)
+  if (/^[A-Za-z0-9-]+\.(com|dev|io|org|net|app)$/i.test(path)) return null
+  return { path, lines: start ? (end ? `${start}-${end}` : start) : undefined }
+}
+
+/**
+ * A citation that opens in the viewer without leaving the page.
+ *
+ * A plain `<a href>` is a full page load, which discards the conversation that
+ * produced the citation (Appendix H, 6.1). A plain click goes through the router
+ * instead — the same `router.push` the explorer uses — so only the `?file=` query
+ * changes and every pane keeps its state. Modified and middle clicks are left to
+ * the browser, so "open in new tab" still works.
+ */
+function CitationLink({ href, title, className, children }: {
+  href: string
+  title: string
+  className: string
+  children: React.ReactNode
+}) {
+  const router = useRouter()
+  return (
+    <a
+      href={href}
+      title={title}
+      className={className}
+      onClick={(event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        router.push(href, { scroll: false })
+      }}
+    >
+      {children}
+    </a>
+  )
 }
 
 /** Wait for the stream to pause before parsing — a half-written diagram is not one. */
@@ -47,13 +85,17 @@ const MERMAID_SETTLE_MS = 250
  * code meant "diagram generation" showed none (Appendix H, 1.4). mermaid is
  * imported on first use, so it costs nothing on a page without a diagram.
  * Model output is untrusted: `securityLevel: "strict"` disables click handlers
- * and HTML labels and sanitises the SVG. Until the source parses — while it is
- * still streaming, or if the model wrote invalid syntax — it stays a readable
- * code block, so a diagram can fail but never disappear.
+ * and HTML labels and sanitises the SVG.
+ *
+ * Model output is often invalid as written — unquoted `(`, `:` or `'` inside a
+ * node label — so the source is tried as written and then with its labels
+ * quoted (`repairMermaid`, 6.2). If neither parses, the code block stays and
+ * says so: a diagram can fail, but never silently and never by disappearing.
  */
 function MermaidBlock({ source }: { source: string }) {
   const id = `mermaid-${useId().replace(/[^a-zA-Z0-9]/g, "")}`
   const [drawn, setDrawn] = useState<{ source: string; svg: string } | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -61,11 +103,15 @@ function MermaidBlock({ source }: { source: string }) {
       try {
         const { default: mermaid } = await import("mermaid")
         mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict" })
-        if (!(await mermaid.parse(source, { suppressErrors: true }))) return
-        const { svg } = await mermaid.render(id, source)
-        if (!cancelled) setDrawn({ source, svg })
+        for (const candidate of [source, repairMermaid(source)]) {
+          if (!(await mermaid.parse(candidate, { suppressErrors: true }))) continue
+          const { svg } = await mermaid.render(id, candidate)
+          if (!cancelled) setDrawn({ source, svg })
+          return
+        }
+        if (!cancelled) setFailed(source)
       } catch {
-        // Leave the code block in place: unreadable beats invisible.
+        if (!cancelled) setFailed(source)
       }
     }, MERMAID_SETTLE_MS)
     return () => {
@@ -74,7 +120,18 @@ function MermaidBlock({ source }: { source: string }) {
     }
   }, [id, source])
 
-  if (drawn?.source !== source) return <CodeBlock language="mermaid" value={source} />
+  if (drawn?.source !== source) {
+    return (
+      <>
+        <CodeBlock language="mermaid" value={source} />
+        {failed === source && (
+          <p className="-mt-2 mb-3 text-xs text-muted-foreground">
+            This diagram couldn&apos;t be drawn, so its source is shown instead.
+          </p>
+        )}
+      </>
+    )
+  }
 
   return (
     <figure className="my-4">
@@ -130,15 +187,19 @@ export function Markdown({ children, allowHtml = false, fileLinks, className }: 
               "rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[0.85em] text-primary"
 
             // Turn a cited path into a link to the file viewer.
-            if (fileLinks && isRepoPath(text)) {
+            const citation = fileLinks ? parseCitation(text) : null
+            if (fileLinks && citation) {
+              const query = `file=${encodeURIComponent(citation.path)}${
+                citation.lines ? `&lines=${citation.lines}` : ""
+              }`
               return (
-                <a
-                  href={`/${fileLinks.username}/${fileLinks.repo}?file=${encodeURIComponent(text)}`}
+                <CitationLink
+                  href={`/${fileLinks.username}/${fileLinks.repo}?${query}`}
                   title={`Open ${text}`}
                   className={cn(codeClasses, "underline decoration-primary/40 underline-offset-2 hover:decoration-primary")}
                 >
                   {codeChildren}
-                </a>
+                </CitationLink>
               )
             }
 

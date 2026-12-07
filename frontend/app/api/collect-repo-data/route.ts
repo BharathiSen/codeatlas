@@ -32,6 +32,27 @@ const MAX_REPO_SIZE_KB = Number(process.env.MAX_REPO_SIZE_KB ?? 10_000);
 
 const INGEST_TIMEOUT_MS = 120_000;
 
+/**
+ * Build or refresh the retrieval index after the response is sent.
+ *
+ * Incremental on the service side — files whose content hash is already stored
+ * are skipped before embedding — so this is cheap on every call. Deliberately
+ * not awaited: indexing must not add its latency to the page load, and a
+ * failure leaves the whole-repository fallback perfectly usable.
+ */
+function scheduleIndexing(username: string, repo: string, content: string) {
+    after(async () => {
+        try {
+            await indexRepository(username, repo, content);
+        } catch (error) {
+            logger.warn(
+                `Indexing failed for ${username}/${repo}: ${error instanceof Error ? error.message : 'unknown'}`,
+                { prefix: 'Retrieval' }
+            );
+        }
+    });
+}
+
 async function handlePost(req: NextRequest) {
     try {
         const { username, repo, force_refresh = false } = await req.json();
@@ -68,6 +89,11 @@ async function handlePost(req: NextRequest) {
             const cachedData = await RedisCacheManager.getFromCache(username, repo);
             if (cachedData) {
                 logger.info(`Retrieved data from cache for ${repoUrl}`, { prefix: 'GitIngest' });
+                // The cache outlives the index it was built with (a recreated
+                // vector cluster, a failed run). Re-asking is free when nothing
+                // changed, and without it the landing page waits on an index
+                // nobody is building.
+                scheduleIndexing(username, repo, cachedData.content);
                 return apiSuccess(cachedData, { cached: true });
             }
         }
@@ -206,20 +232,7 @@ async function handlePost(req: NextRequest) {
         // the hit and miss paths are indistinguishable to callers.
         await RedisCacheManager.saveToCache(username, repo, data);
 
-        // Build the retrieval index. Incremental on the service side, so this is
-        // cheap on re-ingestion. Deliberately not awaited: indexing must not add
-        // its latency to the user's first page load, and a failure here leaves
-        // the whole-repository fallback perfectly usable.
-        after(async () => {
-          try {
-            await indexRepository(username, repo, data.content);
-          } catch (error) {
-            logger.warn(
-              `Indexing failed for ${username}/${repo}: ${error instanceof Error ? error.message : 'unknown'}`,
-              { prefix: 'Retrieval' }
-            );
-          }
-        });
+        scheduleIndexing(username, repo, data.content);
 
         return apiSuccess(data, { cached: false });
     } catch (error) {

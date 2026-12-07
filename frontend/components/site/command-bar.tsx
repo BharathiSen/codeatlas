@@ -187,12 +187,13 @@ export function CommandBar() {
     []
   )
 
-  const handleAnalyze = useCallback(async () => {
-    const parsed = parseRepoInput(repoUrl)
+  /** Map `value` — the field's contents unless a chip supplies its own. */
+  const handleAnalyze = useCallback(async (value: string = repoUrl) => {
+    const parsed = parseRepoInput(value)
 
     if (!parsed) {
       setError(
-        repoUrl.trim() === ""
+        value.trim() === ""
           ? "Enter a GitHub repository to map."
           : "That does not look like a repository. Use owner/name or a github.com URL."
       )
@@ -210,10 +211,13 @@ export function CommandBar() {
       markStage("fetch", "active")
 
       const ingest = async () => {
+        // No force_refresh: the 6-hour repository cache (D-4) is what makes a
+        // repeat visit — and every example chip — open in seconds. The route
+        // still re-asks the index on a cache hit, so nothing goes stale there.
         const response = await fetch("/api/collect-repo-data", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ username, repo, force_refresh: true }),
+          body: JSON.stringify({ username, repo }),
         })
         return { response, result: await response.json() }
       }
@@ -326,7 +330,7 @@ export function CommandBar() {
         />
         <button
           type="button"
-          onClick={handleAnalyze}
+          onClick={() => void handleAnalyze()}
           className="ca-btn-gradient inline-flex flex-none items-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-semibold"
         >
           Map repository
@@ -352,10 +356,12 @@ export function CommandBar() {
         </div>
       )}
 
+      {/* An example is a request to see it, so it maps at once rather than only
+          filling the field and waiting for a second click (6.4). */}
       <RepoChips onPick={(repo) => {
         setRepoUrl(repo)
         setError(null)
-        inputRef.current?.focus()
+        void handleAnalyze(repo)
       }} />
     </div>
   )

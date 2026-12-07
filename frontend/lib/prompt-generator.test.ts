@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest"
+import { MERMAID_LABEL_RULE } from "./mermaid"
+import { buildInsightInstruction } from "./insights"
 import {
   applyTokenBudget,
+  buildRetrievedPrompt,
   estimateTokens,
   generatePrompt,
   selectHistory,
@@ -142,10 +145,36 @@ describe("generatePrompt", () => {
     expect(prompt).not.toContain("Match your response length and detail")
   })
 
+  it("tells the model to quote diagram labels, so its diagrams parse", async () => {
+    const prompt = await generatePrompt("draw the architecture", [], tree, content)
+    expect(prompt).toContain(MERMAID_LABEL_RULE)
+  })
+
   it("uses the general instructions for ordinary questions", async () => {
     const prompt = await generatePrompt("what is this repo?", [], tree, content)
 
     expect(prompt).toContain("Match your response length and detail")
     expect(prompt).not.toContain("README GENERATION")
+  })
+})
+
+describe("buildRetrievedPrompt", () => {
+  it("asks for line-range citations and quoted diagram labels", async () => {
+    const { prompt } = await buildRetrievedPrompt(
+      "how is origin checked?",
+      [],
+      ["lib/", "  index.js"].join("\n"),
+      ["--- lib/index.js (lines 37-52) ---", "function configureOrigin() {}"].join("\n"),
+      { used: 1, omitted: 0 }
+    )
+
+    expect(prompt).toContain("`lib/session.ts:40-58`")
+    expect(prompt).toContain(MERMAID_LABEL_RULE)
+  })
+})
+
+describe("insight instructions", () => {
+  it("carry the diagram label rule, since two analyses draw flowcharts", () => {
+    expect(buildInsightInstruction("architecture")).toContain(MERMAID_LABEL_RULE)
   })
 })
