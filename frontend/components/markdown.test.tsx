@@ -72,6 +72,17 @@ describe("Markdown — file citations", () => {
     expect(push).not.toHaveBeenCalled()
   })
 
+  it("does not nest a citation inside a link the model already wrote", () => {
+    // `[`lib/index.js`](https://github.com/...)` — an <a> inside an <a> is
+    // invalid HTML and a hydration error; the outer link wins.
+    render(<Markdown fileLinks={links}>{"See [`lib/index.js`](https://github.com/o/r/blob/main/lib/index.js)."}</Markdown>)
+
+    const anchors = document.querySelectorAll("a")
+    expect(anchors).toHaveLength(1)
+    expect(anchors[0]).toHaveAttribute("href", "https://github.com/o/r/blob/main/lib/index.js")
+    expect(anchors[0].querySelector("code")).toHaveTextContent("lib/index.js")
+  })
+
   it("does not link code that merely looks like an identifier", () => {
     // A false positive turns prose into a dead link, which is worse than no link.
     render(<Markdown fileLinks={links}>{"Call `useState()` to begin."}</Markdown>)

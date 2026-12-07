@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useId, useState } from "react"
+import { createContext, useContext, useEffect, useId, useState } from "react"
 import { useRouter } from "next/navigation"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
@@ -43,6 +43,9 @@ function parseCitation(text: string): { path: string; lines?: string } | null {
   return { path, lines: start ? (end ? `${start}-${end}` : start) : undefined }
 }
 
+/** True inside a link the markdown itself wrote, where a citation must not nest. */
+const InsideLink = createContext(false)
+
 /**
  * A citation that opens in the viewer without leaving the page.
  *
@@ -50,20 +53,24 @@ function parseCitation(text: string): { path: string; lines?: string } | null {
  * produced the citation (Appendix H, 6.1). A plain click goes through the router
  * instead — the same `router.push` the explorer uses — so only the `?file=` query
  * changes and every pane keeps its state. Modified and middle clicks are left to
- * the browser, so "open in new tab" still works.
+ * the browser, so "open in new tab" still works. Inside a link the model wrote
+ * (`[\`lib/a.ts\`](https://…)`) it renders as plain code: an anchor inside an
+ * anchor is invalid HTML, and the outer link already says where to go.
  */
 function CitationLink({ href, title, className, children }: {
   href: string
   title: string
+  /** The inline-code look; link decoration is added here. */
   className: string
   children: React.ReactNode
 }) {
   const router = useRouter()
+  if (useContext(InsideLink)) return <code className={className}>{children}</code>
   return (
     <a
       href={href}
       title={title}
-      className={className}
+      className={cn(className, "underline decoration-primary/40 underline-offset-2 hover:decoration-primary")}
       onClick={(event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         event.preventDefault()
@@ -196,7 +203,7 @@ export function Markdown({ children, allowHtml = false, fileLinks, className }: 
                 <CitationLink
                   href={`/${fileLinks.username}/${fileLinks.repo}?${query}`}
                   title={`Open ${text}`}
-                  className={cn(codeClasses, "underline decoration-primary/40 underline-offset-2 hover:decoration-primary")}
+                  className={codeClasses}
                 >
                   {codeChildren}
                 </CitationLink>
@@ -218,7 +225,7 @@ export function Markdown({ children, allowHtml = false, fileLinks, className }: 
                 rel="noopener noreferrer"
                 className="font-medium text-primary underline-offset-2 hover:underline"
               >
-                {children}
+                <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
               </a>
             )
           },
