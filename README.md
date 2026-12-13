@@ -15,9 +15,9 @@
     <img alt="MIT" src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" />
   </p>
   <p>
-    <a href="https://codeatlas-web.onrender.com/"><strong>Live demo</strong></a> ·
-    <a href="https://codeatlas-web.onrender.com/features">How retrieval is measured</a> ·
-    <a href="https://codeatlas-web.onrender.com/stats">Live stats</a><br/>
+    <a href="https://codeatlas-webapp.vercel.app/"><strong>Live demo</strong></a> ·
+    <a href="https://codeatlas-webapp.vercel.app/features">How retrieval is measured</a> ·
+    <a href="https://codeatlas-webapp.vercel.app/stats">Live stats</a><br/>
     <sub>Free-tier hosting: the first request after a quiet spell can take up to a minute while the instance wakes.</sub>
   </p>
 </div>
@@ -44,7 +44,7 @@ What retrieval costs, from the same run (14 chunks per question, ~4 characters a
 | `pallets/click` | 246,613 tok | 4,474 · 6,391 tok | 98.2% | 107 · 126 ms |
 | `expressjs/express` | 131,878 tok | 5,859 · 7,250 tok | 95.6% | 37 · 53 ms |
 
-Live per-stage latency (search, prompt ready, first token, complete) and the tokens saved on real answers are on [`/stats`](https://codeatlas-web.onrender.com/stats).
+Live per-stage latency (search, prompt ready, first token, complete) and the tokens saved on real answers are on [`/stats`](https://codeatlas-webapp.vercel.app/stats).
 
 ---
 
