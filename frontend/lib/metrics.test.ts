@@ -110,6 +110,46 @@ describe("answer metrics", () => {
     expect(total.p95Ms).toBe(300)
   })
 
+  it("keeps a latency distribution per stage, so slow answers can be attributed", async () => {
+    for (const [retrievalMs, contextMs, firstTokenMs, latencyMs] of [
+      [100, 300, 1000, 4000],
+      [200, 500, 1500, 6000],
+      [900, 1200, 2500, 9000],
+    ]) {
+      await recordAnswer({
+        cached: false, retrieval: { used: true }, latencyMs, promptTokens: 1,
+        timings: { retrievalMs, contextMs, firstTokenMs },
+      })
+    }
+    // A cache hit has no stages; it must not drag the stage percentiles to zero.
+    await recordAnswer({ cached: true, retrieval: { used: true }, latencyMs: 30, promptTokens: 0 })
+
+    const { total } = (await readDailyStats(1))!
+
+    expect(total.stages.retrieval).toEqual({ p50Ms: 200, p95Ms: 900 })
+    expect(total.stages.context).toEqual({ p50Ms: 500, p95Ms: 1200 })
+    expect(total.stages.firstToken).toEqual({ p50Ms: 1500, p95Ms: 2500 })
+  })
+
+  it("sums grounded prompt tokens against the whole-repository prompt they replaced", async () => {
+    await recordAnswer({
+      cached: false, retrieval: { used: true }, latencyMs: 1, promptTokens: 3_000, wholeRepoTokens: 60_000,
+    })
+    await recordAnswer({
+      cached: false, retrieval: { used: true }, latencyMs: 1, promptTokens: 5_000, wholeRepoTokens: 40_000,
+    })
+    // A fallback answer sent the whole repository; it saved nothing and is not counted.
+    await recordAnswer({
+      cached: false, retrieval: { used: false, reason: "unavailable" }, latencyMs: 1,
+      promptTokens: 50_000, wholeRepoTokens: 50_000,
+    })
+
+    const { total } = (await readDailyStats(1))!
+
+    expect(total.groundedPromptTokens).toBe(8_000)
+    expect(total.groundedWholeRepoTokens).toBe(100_000)
+  })
+
   it("reports an empty window as zero answers and no latency", async () => {
     const { total } = (await readDailyStats(7))!
 

@@ -6,6 +6,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
  * what it validates, what it refuses, and the shape of what it returns.
  */
 
+// `after` defers work past the response; counted, then run inline so the test sees it.
+const deferred = vi.hoisted(() => ({ count: 0 }))
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: (task: () => Promise<void>) => {
+    deferred.count += 1
+    void task()
+  },
+}))
+
 const rateLimit = {
   allowed: true,
   remaining: 19,
@@ -194,6 +204,16 @@ describe("POST /api/gemini — success envelope", () => {
     )
   })
 
+  it("records metrics through after(), not as a promise a serverless host may freeze", async () => {
+    vi.mocked(recordAnswer).mockClear()
+    deferred.count = 0
+
+    await POST(post(valid))
+
+    expect(deferred.count).toBe(1)
+    expect(recordAnswer).toHaveBeenCalledTimes(1)
+  })
+
   it("reports retrieval when the index answers", async () => {
     vi.mocked(retrieve).mockResolvedValue({
       available: true,
@@ -208,6 +228,38 @@ describe("POST /api/gemini — success envelope", () => {
 
     const body = await (await POST(post(valid))).json()
     expect(body.usage.retrieval).toEqual({ used: true, chunks: 1 })
+  })
+
+  it("records stage timings and the whole-repository prompt a grounded answer replaced", async () => {
+    vi.mocked(RedisCacheManager.getFromCache).mockResolvedValue({
+      tree: "src/", content: "x".repeat(40_000), // ~10,000 tokens if sent whole
+    })
+    vi.mocked(retrieve).mockResolvedValue({
+      available: true,
+      chunks: [{
+        path: "lib/a.ts", symbol: "f", language: "typescript", kind: "definition",
+        start_line: 1, end_line: 9, text: "export function f() {}", score: 0.5,
+      }],
+    })
+    vi.mocked(buildRetrievedContext).mockReturnValue({ context: "--- lib/a.ts ---", used: 1, omitted: 0 })
+
+    await POST(post(valid))
+
+    const record = vi.mocked(recordAnswer).mock.calls[0][0]
+    expect(record.timings?.retrievalMs).toBeGreaterThanOrEqual(0)
+    expect(record.timings?.contextMs).toBeGreaterThanOrEqual(record.timings!.retrievalMs!)
+    // Not streamed, so there is no first token to time.
+    expect(record.timings?.firstTokenMs).toBeUndefined()
+    expect(record.wholeRepoTokens).toBeGreaterThanOrEqual(10_000)
+    expect(record.promptTokens).toBeLessThan(record.wholeRepoTokens!)
+  })
+
+  it("does not claim a saving for an answer that sent the whole repository", async () => {
+    await POST(post(valid)) // retrieval unavailable: whole-repository fallback
+
+    const record = vi.mocked(recordAnswer).mock.calls[0][0]
+    expect(record.wholeRepoTokens).toBeUndefined()
+    expect(record.timings?.retrievalMs).toBeGreaterThanOrEqual(0) // it was still attempted
   })
 
   /*
@@ -254,6 +306,14 @@ describe("POST /api/gemini — streaming", () => {
     )
     expect(events.at(-1).type).toBe("done")
     expect(events.at(-1).rateLimit).toBeDefined()
+  })
+
+  it("times the first streamed token", async () => {
+    await (await POST(post({ ...valid, stream: true }))).text()
+
+    const record = vi.mocked(recordAnswer).mock.calls[0][0]
+    expect(record.timings?.firstTokenMs).toBeGreaterThanOrEqual(record.timings!.contextMs!)
+    expect(record.latencyMs).toBeGreaterThanOrEqual(record.timings!.firstTokenMs!)
   })
 
   it("never streams a refusal — errors stay on the JSON envelope", async () => {

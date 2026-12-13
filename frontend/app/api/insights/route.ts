@@ -222,4 +222,7 @@ ${instruction}`;
  * Wrapped so `apiSuccess` / `apiError` / `logger` all reach the same request
  * id without it being threaded through every call site.
  */
+/** Seconds a serverless host may run this route: a whole-repository analysis can be a long generation (D-59). */
+export const maxDuration = 300;
+
 export const POST = withRequestId(handlePost);
