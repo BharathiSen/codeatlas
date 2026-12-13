@@ -10,6 +10,11 @@ import type { RetrievalReportedReason } from '@/lib/retrieval';
  * often the cache served, how long an answer took. These counters make that a
  * page (`/stats`) instead of a log search.
  *
+ * Two refinements answer "where does the time go?" and "what does retrieval
+ * save?" (Appendix H, 5.10): a latency distribution per answer stage, and — for
+ * grounded answers — the tokens sent beside the whole-repository prompt they
+ * replaced.
+ *
  * Best-effort by construction. Recording never throws and is never awaited on an
  * answer's path: a metrics outage must cost nothing but the metric. Keys expire
  * after a week, so the store holds at most eight small days.
@@ -27,22 +32,46 @@ export const FALLBACK_REASONS: RetrievalReportedReason[] = [
   'not_attempted',
 ];
 
+/**
+ * Stages of an answer, each measured from the start of the request — so they
+ * nest: retrieval ⊂ context ⊂ first token ⊂ total, and the gaps are the cost of
+ * what lies between (prompt assembly; the model's time to first token).
+ */
+export const STAGES = ['retrieval', 'context', 'firstToken'] as const;
+export type Stage = (typeof STAGES)[number];
+
 export interface AnswerRecord {
   cached: boolean;
   retrieval: { used: boolean; reason?: RetrievalReportedReason };
   latencyMs: number;
   promptTokens: number;
+  /**
+   * Per-stage time in ms. `retrievalMs` is the search call alone; `contextMs`
+   * and `firstTokenMs` run from request start. Absent stages (a cache hit, a
+   * non-streamed answer's first token) are simply not sampled.
+   */
+  timings?: { retrievalMs?: number; contextMs?: number; firstTokenMs?: number };
+  /** For a grounded answer: the whole-repository prompt retrieval replaced. */
+  wholeRepoTokens?: number;
 }
 
-export interface DayStats {
+export interface Percentiles {
+  p50Ms: number | null;
+  p95Ms: number | null;
+}
+
+export interface DayStats extends Percentiles {
   day: string;
   answers: number;
   cached: number;
   retrievalUsed: number;
   fallbacks: Record<RetrievalReportedReason, number>;
   promptTokens: number;
-  p50Ms: number | null;
-  p95Ms: number | null;
+  stages: Record<Stage, Percentiles>;
+  /** Prompt tokens sent by answers grounded in retrieval… */
+  groundedPromptTokens: number;
+  /** …and the whole-repository prompts those answers would have sent instead. */
+  groundedWholeRepoTokens: number;
 }
 
 /** UTC calendar day, the bucket every counter is keyed by. */
@@ -66,17 +95,37 @@ export async function recordAnswer(record: AnswerRecord): Promise<void> {
       ? 'retrieval_used'
       : `fallback_${record.retrieval.reason ?? 'not_attempted'}`;
 
-    await redis
+    const tokens = (n: number) => Math.max(0, Math.round(n));
+    const transaction = redis
       .multi()
       .hincrby(key, 'answers', 1)
       .hincrby(key, field, 1)
       .hincrby(key, 'cached', record.cached ? 1 : 0)
-      .hincrby(key, 'prompt_tokens', Math.max(0, Math.round(record.promptTokens)))
-      .expire(key, RETENTION_SECONDS)
-      .lpush(`${key}:latency`, Math.round(record.latencyMs))
-      .ltrim(`${key}:latency`, 0, LATENCY_SAMPLES - 1)
-      .expire(`${key}:latency`, RETENTION_SECONDS)
-      .exec();
+      .hincrby(key, 'prompt_tokens', tokens(record.promptTokens));
+
+    // Only a grounded, uncached answer replaced a whole-repository prompt.
+    if (record.retrieval.used && !record.cached && record.wholeRepoTokens) {
+      transaction
+        .hincrby(key, 'grounded_prompt_tokens', tokens(record.promptTokens))
+        .hincrby(key, 'grounded_whole_repo_tokens', tokens(record.wholeRepoTokens));
+    }
+    transaction.expire(key, RETENTION_SECONDS);
+
+    const samples: Array<[suffix: string, ms: number | undefined]> = [
+      ['latency', record.latencyMs],
+      ['latency:retrieval', record.timings?.retrievalMs],
+      ['latency:context', record.timings?.contextMs],
+      ['latency:first_token', record.timings?.firstTokenMs],
+    ];
+    for (const [suffix, ms] of samples) {
+      if (ms === undefined) continue;
+      transaction
+        .lpush(`${key}:${suffix}`, Math.round(ms))
+        .ltrim(`${key}:${suffix}`, 0, LATENCY_SAMPLES - 1)
+        .expire(`${key}:${suffix}`, RETENTION_SECONDS);
+    }
+
+    await transaction.exec();
   } catch (error) {
     logger.debug(
       `Metrics not recorded: ${error instanceof Error ? error.message : 'unknown'}`,
@@ -92,8 +141,16 @@ export interface WindowStats {
   total: DayStats;
 }
 
-function toStats(day: string, counts: Record<string, string>, latencies: number[]): DayStats {
+type Samples = { total: number[] } & Record<Stage, number[]>;
+
+const emptySamples = (): Samples => ({ total: [], retrieval: [], context: [], firstToken: [] });
+
+function toStats(day: string, counts: Record<string, string>, samples: Samples): DayStats {
   const count = (name: string) => Number(counts[name] ?? 0);
+  const percentiles = (values: number[]): Percentiles => ({
+    p50Ms: percentile(values, 50),
+    p95Ms: percentile(values, 95),
+  });
   return {
     day,
     answers: count('answers'),
@@ -103,8 +160,13 @@ function toStats(day: string, counts: Record<string, string>, latencies: number[
       FALLBACK_REASONS.map((reason) => [reason, count(`fallback_${reason}`)])
     ) as Record<RetrievalReportedReason, number>,
     promptTokens: count('prompt_tokens'),
-    p50Ms: percentile(latencies, 50),
-    p95Ms: percentile(latencies, 95),
+    ...percentiles(samples.total),
+    stages: Object.fromEntries(STAGES.map((stage) => [stage, percentiles(samples[stage])])) as Record<
+      Stage,
+      Percentiles
+    >,
+    groundedPromptTokens: count('grounded_prompt_tokens'),
+    groundedWholeRepoTokens: count('grounded_whole_repo_tokens'),
   };
 }
 
@@ -115,27 +177,40 @@ export async function readDailyStats(days = 7): Promise<WindowStats | null> {
     const today = Date.now();
     const keys = Array.from({ length: days }, (_, i) => `metrics:${dayKey(new Date(today - i * 86_400_000))}`);
 
+    // Per day: the counters, then one sample list per series, in this order.
+    const series: Array<[suffix: string, into: keyof Samples]> = [
+      ['latency', 'total'],
+      ['latency:retrieval', 'retrieval'],
+      ['latency:context', 'context'],
+      ['latency:first_token', 'firstToken'],
+    ];
+    const stride = 1 + series.length;
+
     const pipeline = redis.pipeline();
     for (const key of keys) {
       pipeline.hgetall(key);
-      pipeline.lrange(`${key}:latency`, 0, -1);
+      for (const [suffix] of series) pipeline.lrange(`${key}:${suffix}`, 0, -1);
     }
     const results = (await pipeline.exec()) ?? [];
 
     const totals: Record<string, string> = {};
-    const allLatencies: number[] = [];
+    const allSamples = emptySamples();
 
     const perDay = keys.map((key, i) => {
-      const counts = (results[i * 2]?.[1] ?? {}) as Record<string, string>;
-      const latencies = ((results[i * 2 + 1]?.[1] ?? []) as string[]).map(Number);
+      const counts = (results[i * stride]?.[1] ?? {}) as Record<string, string>;
       for (const [field, value] of Object.entries(counts)) {
         totals[field] = String(Number(totals[field] ?? 0) + Number(value));
       }
-      allLatencies.push(...latencies);
-      return toStats(key.slice('metrics:'.length), counts, latencies);
+      const samples = emptySamples();
+      series.forEach(([, into], s) => {
+        const values = ((results[i * stride + 1 + s]?.[1] ?? []) as string[]).map(Number);
+        samples[into] = values;
+        allSamples[into].push(...values);
+      });
+      return toStats(key.slice('metrics:'.length), counts, samples);
     });
 
-    return { days: perDay, total: toStats(`last ${days} days`, totals, allLatencies) };
+    return { days: perDay, total: toStats(`last ${days} days`, totals, allSamples) };
   } catch (error) {
     logger.warn(
       `Metrics unavailable: ${error instanceof Error ? error.message : 'unknown'}`,

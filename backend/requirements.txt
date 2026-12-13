@@ -14,3 +14,6 @@ tree-sitter>=0.23
 tree-sitter-language-pack>=0.13,<1.0
 python-dotenv>=1.0
 fastembed>=0.4  # optional: EMBEDDING_PROVIDER=local
+# 1.x deliberately: 2.x locks a stdio connection to the 2026-07-28 protocol on
+# its first request, and refuses the classic handshake Claude Code falls back to (D-58).
+mcp>=1.27,<2  # mcp_server.py only; the web service never imports it

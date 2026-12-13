@@ -11,6 +11,10 @@ Usage:
     python -m eval.run_eval --real                 # pinned real repositories
     python -m eval.run_eval --real --ablate        # ... and each retrieval arm alone
 
+`--real` also prints a cost report per repository: search latency, and the
+tokens the retrieved context costs against sending the whole corpus — what the
+answer route's fallback would do.
+
 The harness is what turns three open opinions into measurements: whether local
 384-dim vectors retrieve as well as hosted 768-dim ones, whether a reranker earns
 its latency, and whether a chunking change helped or hurt.
@@ -30,6 +34,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from eval.fixture import CORPUS, QUERIES, REPO  # noqa: E402
 
 K_VALUES = (1, 3, 5)
+
+# Chunks the answer route asks for — `RETRIEVAL_CHUNK_LIMIT` in lib/retrieval.ts.
+PRODUCTION_CHUNK_LIMIT = 14
 MODES = ("hybrid", "dense", "keyword")
 
 # (query, accepted paths, kind) — the fixture names one path per query.
@@ -101,6 +108,50 @@ async def _score(service, repo: str, queries: list[Query], mode: str = "hybrid")
     }
 
 
+def _tokens(chars: int) -> int:
+    """Four characters a token, rounded up — the answer route's `estimateTokens`."""
+    return -(-chars // 4)
+
+
+def _nearest_rank(values: list[float], p: float) -> float:
+    ordered = sorted(values)
+    rank = max(1, -(-len(ordered) * p // 100))
+    return ordered[int(min(rank, len(ordered))) - 1]
+
+
+def summarise_cost(corpus_chars: int, retrieved_chars: list[int], search_ms: list[float]) -> dict:
+    """What retrieval costs and saves, from per-query measurements.
+
+    `saving` compares the mean retrieved context with the whole corpus. Both are
+    context only — the tree, instructions and history are added to either prompt
+    alike, so they are left out of both sides.
+    """
+    retrieved = [_tokens(chars) for chars in retrieved_chars]
+    whole = _tokens(corpus_chars)
+    mean = sum(retrieved) / len(retrieved)
+    return {
+        "whole_tokens": whole,
+        "retrieved_tokens_mean": round(mean),
+        "retrieved_tokens_p95": _nearest_rank(retrieved, 95),
+        "retrieved_tokens_max": max(retrieved),
+        "saving": round(1 - mean / whole, 3),
+        "search_ms_p50": round(_nearest_rank(search_ms, 50), 1),
+        "search_ms_p95": round(_nearest_rank(search_ms, 95), 1),
+    }
+
+
+async def _cost(service, repo: str, corpus: str, queries: list[Query]) -> dict:
+    """Search every query as production does and price the context it returns."""
+    retrieved_chars: list[int] = []
+    search_ms: list[float] = []
+    for query, _, _ in queries:
+        started = time.perf_counter()
+        results = await service.search(repo, query, limit=PRODUCTION_CHUNK_LIMIT)
+        search_ms.append((time.perf_counter() - started) * 1000)
+        retrieved_chars.append(sum(len(r.text) for r in results))
+    return summarise_cost(len(corpus), retrieved_chars, search_ms)
+
+
 async def _evaluate(collection: str) -> dict:
     """Index the fixture into `collection`, then score every query against it."""
     service, stats, index_seconds = await _index(collection, REPO, CORPUS)
@@ -150,10 +201,12 @@ async def _real(modes: tuple[str, ...]) -> dict[str, dict]:
 
     pooled: dict[str, list[tuple[dict, int]]] = {mode: [] for mode in modes}
     rows: list[tuple[str, dict]] = []
+    costs: list[tuple[str, dict]] = []
 
     for benchmark in BENCHMARKS:
         collection = "codeatlas_eval_" + benchmark.repo.replace("/", "_")
-        service, stats, seconds = await _index(collection, benchmark.repo, load_corpus(benchmark))
+        corpus = load_corpus(benchmark)
+        service, stats, seconds = await _index(collection, benchmark.repo, corpus)
         print(
             f"\n{'=' * 62}\n  {benchmark.repo} @ {benchmark.sha[:7]}: "
             f"{stats.get('indexed', 0)} chunks in {seconds:.1f}s\n{'=' * 62}"
@@ -168,6 +221,8 @@ async def _real(modes: tuple[str, ...]) -> dict[str, dict]:
             rows.append((f"{benchmark.repo} · {mode}", result))
             pooled[mode].append((result, len(queries)))
 
+        costs.append((benchmark.repo, await _cost(service, benchmark.repo, corpus, queries)))
+
     # Pool by query, not by repository, so each query counts once.
     overall: dict[str, dict] = {}
     for mode, parts in pooled.items():
@@ -180,6 +235,15 @@ async def _real(modes: tuple[str, ...]) -> dict[str, dict]:
         rows.append((f"**all · {mode}**", overall[mode]))
 
     _table(rows)
+
+    print("\n| repository | whole corpus | retrieved context (mean · p95 · max) | saved | search p50 · p95 |")
+    print("| --- | --- | --- | --- | --- |")
+    for repo, c in costs:
+        print(
+            f"| {repo} | {c['whole_tokens']:,} tok | {c['retrieved_tokens_mean']:,} · "
+            f"{c['retrieved_tokens_p95']:,} · {c['retrieved_tokens_max']:,} tok | {c['saving']:.1%} "
+            f"| {c['search_ms_p50']:.0f} · {c['search_ms_p95']:.0f} ms |"
+        )
     return overall
 
 

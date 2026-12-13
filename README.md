@@ -15,9 +15,9 @@
     <img alt="MIT" src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square" />
   </p>
   <p>
-    <a href="https://codeatlas-web.onrender.com/"><strong>Live demo</strong></a> ·
-    <a href="https://codeatlas-web.onrender.com/features">How retrieval is measured</a> ·
-    <a href="https://codeatlas-web.onrender.com/stats">Live stats</a><br/>
+    <a href="https://codeatlas-webapp.vercel.app/"><strong>Live demo</strong></a> ·
+    <a href="https://codeatlas-webapp.vercel.app/features">How retrieval is measured</a> ·
+    <a href="https://codeatlas-webapp.vercel.app/stats">Live stats</a><br/>
     <sub>Free-tier hosting: the first request after a quiet spell can take up to a minute while the instance wakes.</sub>
   </p>
 </div>
@@ -36,6 +36,15 @@
 | At most two chunks per file ahead of others | **73.1%** | **98.1%** | **0.824** |
 
 Measured and rejected: a cross-encoder reranker (recall@5 fell to 92.3%, +2.3 s per question on CPU) and weighted fusion (traded recall@5 for recall@1). Reproduce with `python -m eval.run_eval --real --ablate`; CI fails a change that drops hybrid recall@5 below 90%. Numbers use local `bge-small` embeddings — see [Known limitations](#known-limitations).
+
+What retrieval costs, from the same run (14 chunks per question, ~4 characters a token):
+
+| Repository | Whole corpus | Retrieved context (mean · p95) | Saved | Search p50 · p95 |
+| --- | ---: | ---: | ---: | ---: |
+| `pallets/click` | 246,613 tok | 4,474 · 6,391 tok | 98.2% | 107 · 126 ms |
+| `expressjs/express` | 131,878 tok | 5,859 · 7,250 tok | 95.6% | 37 · 53 ms |
+
+Live per-stage latency (search, prompt ready, first token, complete) and the tokens saved on real answers are on [`/stats`](https://codeatlas-webapp.vercel.app/stats).
 
 ---
 
@@ -137,18 +146,28 @@ Sign-in does not work against the Docker stack unless your OAuth app's callback 
 <details>
 <summary><strong>Deploying</strong></summary>
 
-`render.yaml` is a Render Blueprint declaring the web app (Docker), the FastAPI service, Postgres and a Key Value store. Qdrant is external by necessity — Render has no managed vector database — so `QDRANT_URL` points at a Qdrant Cloud cluster.
+The live deployment is split across four free tiers:
+
+| Piece | Host |
+| --- | --- |
+| Web app (Next.js) | **Vercel** Hobby, `frontend/` as the project root |
+| Ingestion + retrieval (FastAPI) | **Render**, declared in `render.yaml` |
+| Redis — caches, quota, metrics | **Upstash** (`rediss://` URL in `REDIS_URL`) |
+| PostgreSQL — saved conversations | **Neon** (`DATABASE_URL`) |
+| Vector store | **Qdrant Cloud** (`QDRANT_URL`, `QDRANT_API_KEY`) |
+
+`render.yaml` lists every variable each side needs. Set `NEXT_PUBLIC_APP_URL` and `AUTH_URL` on Vercel to its public origin, register `<origin>/api/auth/callback/github` on the GitHub OAuth app, and set `CORS_ALLOWED_ORIGINS` on the backend to the same origin.
 
 Migrations are **not** run automatically. Apply them by hand before the first deploy, and before any version that depends on a schema change:
 
 ```bash
 cd frontend
-DATABASE_URL='<external-connection-string>?sslmode=require' pnpm db:migrate
+DATABASE_URL='<neon-connection-string>?sslmode=require' pnpm db:migrate
 ```
 
-`sslmode=require` is mandatory — Render Postgres refuses plaintext connections, and drizzle-kit's progress spinner swallows the resulting error.
+`sslmode=require` is mandatory — drizzle-kit passes no TLS options of its own, and its progress spinner swallows the resulting error.
 
-Free-tier caveats worth knowing before you rely on a deployment: services sleep after 15 minutes idle and take roughly a minute to wake; free Postgres expires 30 days after creation; and the free Key Value store does not persist to disk, so a restart clears the caches *and* the daily quota counters.
+The free backend sleeps after 15 minutes idle and takes about a minute to wake, so `.github/workflows/probe.yml` pings it every 10 minutes; as the only free Render service it can run all month within Render's 750 hours. The same workflow runs a daily end-to-end probe of the live demo.
 </details>
 
 ---
@@ -173,6 +192,27 @@ No identifier is hardcoded anywhere — leave a variable unset and its feature s
 
 ---
 
+## Use it from Claude or Cursor (MCP)
+
+`backend/mcp_server.py` exposes repository search as an [MCP](https://modelcontextprotocol.io) server, so a coding agent can search any repository CodeAtlas has indexed:
+
+| Tool | Returns |
+| --- | --- |
+| `search_code(repo, query, limit?)` | Best-matching functions/classes/sections, each as `path:start-end — symbol` with its code |
+| `index_status(repo)` | Whether the repository is indexed, and how many chunks it holds |
+
+It talks to the ingestion service over HTTP, so it needs only that service's URL and token (`pip install -r backend/requirements.txt` first):
+
+```bash
+claude mcp add codeatlas \
+  -e GITINGEST_API_URL=http://localhost:8000 -e INGEST_SERVICE_TOKEN=<token> \
+  -- python /path/to/codeatlas/backend/mcp_server.py
+```
+
+For Claude Desktop or Cursor, the same command goes in the client's MCP config (`mcpServers.codeatlas`: `command`, `args`, `env`). A repository is indexed when it is mapped in the web app; the server only searches.
+
+---
+
 ## Asking good questions
 
 The assistant is scoped to the open repository. It rewards architectural questions:
@@ -192,9 +232,9 @@ Quick-prompt buttons cover the common ones. The first is context-aware: it becom
 ## Tests
 
 ```bash
-cd frontend && pnpm test                              # 160 unit tests
+cd frontend && pnpm test                              # 165 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test      # 11, needs a real Postgres
-cd backend  && python -m pytest -q                    # 54 unit tests
+cd backend  && python -m pytest -q                    # 65 unit tests
 cd backend  && python -m eval.run_eval                # retrieval recall@k + MRR, synthetic fixture
 cd backend  && python -m eval.run_eval --real --ablate # pinned real repositories, each arm alone
 ```
@@ -217,11 +257,12 @@ backend/            FastAPI ingestion + retrieval service
   chunking.py       tree-sitter parsing and chunk boundaries
   embeddings.py     Gemini or local fastembed, behind one interface
   retrieval.py      Qdrant, hybrid search, RRF fusion, incremental indexing
+  mcp_server.py     MCP server: repository search for Claude / Cursor
   eval/             Retrieval-quality harness (runs in CI)
 database/           Checked-in SQL migrations
 docker/             Dockerfiles + compose stack
 docs/               Architecture diagrams and images
-render.yaml         Render Blueprint
+render.yaml         Render Blueprint for the backend (web app: Vercel)
 .env                Shared configuration for both services
 ```
 
@@ -235,6 +276,7 @@ Measured, not guessed:
 - **Fusion helps ranking depth, not the top hit.** Hybrid and dense-only tie at recall@1 (73%); BM25 earns its place at recall@3 and @5.
 - **BM25 length normalisation is approximate.** Qdrant keeps no average-document-length statistic, so a fixed 256-token average stands in for it.
 - **Daily counters, not observability.** Request-id correlation and per-day answer metrics on `/stats` exist; traces, alerting and error reporting do not.
+- **The MCP server is for token holders.** It calls the token-guarded search endpoint, so it works against your own deployment or a local stack, runs locally over stdio, and searches only repositories already mapped in the web app.
 - **Public repositories only.** OAuth requests `read:user` and nothing more, deliberately.
 - **Indexing has no queue or retry.** It runs after the ingestion response and reports real progress, and a half-built index is never searched — but a failed run waits for the next visit to try again.
 - **The vector store is external and has its own lifecycle.** Render has no managed vector database, so Qdrant Cloud sits outside the blueprint and outside every CI gate; only the daily production probe (`.github/workflows/probe.yml`) checks that the cluster still answers. Losing it is survivable and therefore quiet: retrieval degrades to whole-repository context and answers keep coming, reported per request as `usage.retrieval = {used: false, reason: 'unavailable'}`.

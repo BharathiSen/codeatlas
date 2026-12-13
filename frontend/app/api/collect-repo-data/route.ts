@@ -250,4 +250,12 @@ async function handlePost(req: NextRequest) {
  * Wrapped so `apiSuccess` / `apiError` / `logger` all reach the same request
  * id without it being threaded through every call site.
  */
+/**
+ * Seconds a serverless host may run this route — the Vercel Hobby maximum (D-59).
+ * Ingestion alone may take INGEST_TIMEOUT_MS against a waking backend, and the
+ * indexing scheduled with `after()` shares this budget; a run it cuts short is
+ * finished incrementally on the next map (D-54). Ignored by `next start`.
+ */
+export const maxDuration = 300;
+
 export const POST = withRequestId(handlePost);

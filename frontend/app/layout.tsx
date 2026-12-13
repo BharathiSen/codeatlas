@@ -70,7 +70,7 @@ function siteUrl(): URL {
 
 /*
  * Vercel's analytics scripts are served by Vercel's edge at /_vercel/*. On any
- * other host — this deployment runs on Render — both requests 404 in every
+ * other host (Docker, `next start`) both requests 404 in every
  * visitor's console. Vercel sets VERCEL=1 for its own builds and functions.
  */
 const onVercel = process.env.VERCEL === "1"

@@ -2,11 +2,11 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import { SiteShell } from "@/components/site/site-shell"
 import { CtaBand } from "@/components/site/cta-band"
-import { FALLBACK_REASONS, readDailyStats, type DayStats } from "@/lib/metrics"
+import { FALLBACK_REASONS, readDailyStats, type DayStats, type Percentiles } from "@/lib/metrics"
 
 export const metadata: Metadata = {
   title: "Stats - CodeAtlas",
-  description: "Live answer metrics: how often answers are grounded by retrieval, cache hits and latency.",
+  description: "Live answer metrics: grounding, cache hits, where answer time goes, and the prompt tokens retrieval saves.",
 }
 
 // Read on every request: these are live counters, not a build-time snapshot.
@@ -25,6 +25,49 @@ function share(part: number, whole: number): string {
 
 function seconds(ms: number | null): string {
   return ms === null ? "—" : `${(ms / 1000).toFixed(1)} s`
+}
+
+function thousands(tokens: number): string {
+  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens)
+}
+
+/**
+ * Where an answer's time goes. Each stage is timed from the start of the
+ * request, so the rows nest and each row's growth over the one above is the
+ * cost of that step.
+ */
+function Stages({ total }: { total: DayStats }) {
+  const rows: Array<[label: string, note: string, value: Percentiles]> = [
+    ["Retrieval search", "hybrid search in the vector store", total.stages.retrieval],
+    ["Context ready", "+ repository cache read and prompt assembly", total.stages.context],
+    ["First token", "+ the model starting to answer (streamed answers)", total.stages.firstToken],
+    ["Complete answer", "+ the rest of generation", total],
+  ]
+  return (
+    <div className="overflow-x-auto rounded-xl border border-border">
+      <table className="w-full text-left text-[13px]">
+        <thead>
+          <tr className="text-muted-foreground">
+            <th className="px-4 py-2 font-medium">Where the time goes</th>
+            <th className="px-4 py-2 text-right font-medium">p50</th>
+            <th className="px-4 py-2 text-right font-medium">p95</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, note, value]) => (
+            <tr key={label} className="border-t border-border text-muted-foreground">
+              <td className="px-4 py-2">
+                <span className="text-foreground">{label}</span>
+                <span className="ml-2 text-xs">{note}</span>
+              </td>
+              <td className="px-4 py-2 text-right font-mono">{seconds(value.p50Ms)}</td>
+              <td className="px-4 py-2 text-right font-mono">{seconds(value.p95Ms)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
 }
 
 function Tile({ label, value, note }: { label: string; value: string; note?: string }) {
@@ -128,10 +171,31 @@ export default async function StatsPage() {
               <Tile label="Served from cache" value={share(total.cached, total.answers)} />
               <Tile label="Latency p50 / p95" value={seconds(total.p50Ms)} note={`p95 ${seconds(total.p95Ms)}`} />
             </div>
+            <div className="grid gap-6 md:grid-cols-[2fr_1fr]">
+              <Stages total={total} />
+              <div className="overflow-hidden rounded-xl border border-border">
+                <Tile
+                  label="Prompt tokens saved by retrieval"
+                  value={
+                    total.groundedWholeRepoTokens > 0
+                      ? `${Math.round((1 - total.groundedPromptTokens / total.groundedWholeRepoTokens) * 100)}%`
+                      : "—"
+                  }
+                  note={
+                    total.groundedWholeRepoTokens > 0
+                      ? `${thousands(total.groundedPromptTokens)} tokens sent, where whole-repository prompts would have sent ${thousands(total.groundedWholeRepoTokens)}.`
+                      : "Counted on answers grounded by retrieval."
+                  }
+                />
+              </div>
+            </div>
             <Week days={stats.days} />
             <p className="m-0 text-xs text-muted-foreground">
-              Latency is measured from request to complete answer, including model time. Counters
-              are kept for a week and are best-effort: a metrics outage never delays an answer.
+              Latency is measured from request to complete answer, including model time; cache hits
+              are counted in it but have no stages. Token counts are local estimates (about four
+              characters a token), and the whole-repository figure is capped at the prompt budget,
+              because that is what the fallback would send. Counters are kept for a week and are
+              best-effort: a metrics outage never delays an answer.
             </p>
           </>
         )}

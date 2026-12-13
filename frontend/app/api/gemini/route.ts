@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { fetchFileContent } from "@/lib/github";
 import { generateWithFallback, MODEL_NAME, streamWithFallback } from "@/lib/gemini";
 import { logger } from '@/lib/logger';
@@ -184,13 +184,14 @@ async function handlePost(req: Request) {
             tokenCount: cached.usage.estimatedPromptTokens, conversationId,
           });
 
-          // Not awaited: metrics are best-effort and never on an answer's path.
-          void recordAnswer({
+          // After the response: metrics are best-effort and never on an answer's path.
+          const latencyMs = Date.now() - startedAt;
+          after(() => recordAnswer({
             cached: true,
             retrieval: cached.usage.retrieval,
-            latencyMs: Date.now() - startedAt,
+            latencyMs,
             promptTokens: 0, // a cache hit sends no prompt
-          });
+          }));
 
           if (stream) {
             // Still NDJSON, so a streaming client needs no special case for a
@@ -250,6 +251,15 @@ async function handlePost(req: Request) {
      */
     let retrievalFallbackReason: RetrievalReportedReason | undefined;
     let contextStats: ContextStats = { files: 0, totalChars: 0 };
+    /*
+     * Where the time and the tokens go (Appendix H, 5.10). `retrievalMs` is the
+     * search call alone; the other stages are measured from request start, so
+     * they nest. `wholeRepoTokens` is what the whole-repository fallback would
+     * have sent instead — the comparison that prices what retrieval saves —
+     * capped at the budget, because the fallback truncates to it.
+     */
+    let retrievalMs: number | undefined;
+    let wholeRepoTokens: number | undefined;
 
     // Start context preparation
     logger.context.start();
@@ -316,7 +326,9 @@ Provide a detailed, technical response that directly addresses the user's query 
              * the fallback for when the index is missing or the service is
              * down. Retrieval improves answers — it must never prevent one.
              */
+            const retrievalStartedAt = Date.now();
             const retrieved = await retrieve(username, repo, query);
+            retrievalMs = Date.now() - retrievalStartedAt;
 
             if (retrieved.available) {
               const budget = buildRetrievedContext(
@@ -336,6 +348,10 @@ Provide a detailed, technical response that directly addresses the user's query 
               historyTurns = built.historyTurns;
               retrievalUsed = true;
               chunksUsed = budget.used;
+              wholeRepoTokens = Math.min(
+                estimateTokens(repoData.tree) + estimateTokens(repoData.content),
+                MAX_PROMPT_TOKENS
+              );
               logger.info(
                 `Retrieved ${budget.used} chunks for ${repoKey} (${budget.omitted} omitted)`,
                 { prefix: 'Retrieval' }
@@ -425,8 +441,14 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
       promptTokens = estimateTokens(prompt);
     }
 
+    const contextMs = Date.now() - startedAt;
+
     logger.info(
-      `Prompt ready — ~${promptTokens} tokens, ${historyTurns} history turn(s)` +
+      `Prompt ready in ${contextMs}ms` +
+        (retrievalMs !== undefined ? ` (retrieval ${retrievalMs}ms)` : '') +
+        ` — ~${promptTokens} tokens` +
+        (wholeRepoTokens ? ` vs ~${wholeRepoTokens} whole-repository` : '') +
+        `, ${historyTurns} history turn(s)` +
         (promptTruncated ? ', content truncated to fit budget' : ''),
       { prefix: 'Prompt' }
     );
@@ -465,8 +487,10 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
             // otherwise whether a question is billed twice would depend on
             // which transport the first caller happened to use.
             let full = '';
+            let firstTokenMs: number | undefined;
 
             for await (const chunk of streamWithFallback(prompt)) {
+              firstTokenMs ??= Date.now() - startedAt;
               full += chunk;
               send({ type: 'chunk', text: chunk });
             }
@@ -490,11 +514,16 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
             });
 
             send({ type: 'done', rateLimit, usage, conversationId: savedConversationId });
-            void recordAnswer({
+            // Awaited, after `done` has gone out, so the client waits for nothing.
+            // A floating promise can be frozen with the function once the stream
+            // closes on a serverless host (D-59); recordAnswer never throws.
+            await recordAnswer({
               cached: false,
               retrieval: usage.retrieval,
               latencyMs: Date.now() - startedAt,
               promptTokens,
+              timings: { retrievalMs, contextMs, firstTokenMs },
+              wholeRepoTokens,
             });
           } catch (error) {
             const message = error instanceof Error ? error.message : 'Unknown error';
@@ -535,12 +564,15 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
     });
 
     clearTimeout(timeoutId);
-    void recordAnswer({
+    const latencyMs = Date.now() - startedAt;
+    after(() => recordAnswer({
       cached: false,
       retrieval: usage.retrieval,
-      latencyMs: Date.now() - startedAt,
+      latencyMs,
       promptTokens,
-    });
+      timings: { retrievalMs, contextMs },
+      wholeRepoTokens,
+    }));
     return jsonWithRequestId({
       success: true, response, rateLimit, usage, conversationId: savedConversationId,
     });
@@ -582,4 +614,7 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
  * Wrapped so `apiSuccess` / `apiError` / `logger` all reach the same request
  * id without it being threaded through every call site.
  */
+/** Seconds a serverless host may run this route: retrieval against a waking backend plus a streamed answer (D-59). */
+export const maxDuration = 300;
+
 export const POST = withRequestId(handlePost);
