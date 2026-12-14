@@ -1,6 +1,7 @@
 "use client"
 
-import { createContext, useContext, useEffect, useId, useState } from "react"
+import { createContext, useContext, useEffect, useId, useMemo, useState } from "react"
+import type { Components } from "react-markdown"
 import { useRouter } from "next/navigation"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
@@ -167,135 +168,151 @@ function MermaidBlock({ source }: { source: string }) {
  * output, so the assistant leaves it off.
  */
 export function Markdown({ children, allowHtml = false, fileLinks, className }: MarkdownProps) {
+  const username = fileLinks?.username
+  const repo = fileLinks?.repo
+  /*
+   * Memoised: ReactMarkdown uses these functions as component types, so a fresh
+   * map on every render unmounts and remounts the whole answer. While an answer
+   * streams that meant every diagram dropped back to its source for the settle
+   * delay on each chunk — the chat visibly flickered.
+   */
+  const components = useMemo(() => markdownComponents(
+    username && repo ? { username, repo } : undefined
+  ), [username, repo])
+
   return (
     <div className={cn("prose prose-invert max-w-none break-words", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={allowHtml ? [rehypeRaw] : []}
-        components={{
-          code({ className: codeClass, children: codeChildren, ...props }: any) {
-            const match = /language-(\w+)/.exec(codeClass || "")
-
-            if (!props.inline && match?.[1] === "mermaid") {
-              return <MermaidBlock source={String(codeChildren).replace(/\n$/, "")} />
-            }
-
-            if (!props.inline && match) {
-              return (
-                <CodeBlock
-                  language={match[1]}
-                  value={String(codeChildren).replace(/\n$/, "")}
-                />
-              )
-            }
-
-            const text = String(codeChildren)
-            const codeClasses =
-              "rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[0.85em] text-primary"
-
-            // Turn a cited path into a link to the file viewer.
-            const citation = fileLinks ? parseCitation(text) : null
-            if (fileLinks && citation) {
-              const query = `file=${encodeURIComponent(citation.path)}${
-                citation.lines ? `&lines=${citation.lines}` : ""
-              }`
-              return (
-                <CitationLink
-                  href={`/${fileLinks.username}/${fileLinks.repo}?${query}`}
-                  title={`Open ${text}`}
-                  className={codeClasses}
-                >
-                  {codeChildren}
-                </CitationLink>
-              )
-            }
-
-            return (
-              <code className={codeClasses} {...props}>
-                {codeChildren}
-              </code>
-            )
-          },
-
-          a({ href, children }) {
-            return (
-              <a
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-medium text-primary underline-offset-2 hover:underline"
-              >
-                <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
-              </a>
-            )
-          },
-
-          p({ children }) {
-            return <p className="mb-3 leading-relaxed last:mb-0">{children}</p>
-          },
-
-          ul({ children }) {
-            return <ul className="my-3 list-disc space-y-1 pl-5">{children}</ul>
-          },
-
-          ol({ children }) {
-            return <ol className="my-3 list-decimal space-y-1 pl-5">{children}</ol>
-          },
-
-          li({ children }) {
-            return <li className="pl-1 leading-relaxed">{children}</li>
-          },
-
-          h1({ children }) {
-            return <h1 className="mb-3 mt-6 font-head text-2xl font-bold first:mt-0">{children}</h1>
-          },
-          h2({ children }) {
-            return <h2 className="mb-2.5 mt-6 font-head text-xl font-bold first:mt-0">{children}</h2>
-          },
-          h3({ children }) {
-            return <h3 className="mb-2 mt-5 font-head text-base font-semibold first:mt-0">{children}</h3>
-          },
-
-          // Tables scroll inside their own container so a wide table never
-          // forces the surrounding pane to scroll horizontally.
-          table({ children }) {
-            return (
-              <div className="my-4 overflow-x-auto rounded-lg border border-border">
-                <table className="w-full text-left text-sm">{children}</table>
-              </div>
-            )
-          },
-          th({ children }) {
-            return (
-              <th className="border-b border-border bg-muted px-4 py-2 font-medium text-foreground">
-                {children}
-              </th>
-            )
-          },
-          td({ children }) {
-            return <td className="border-b border-border px-4 py-2 align-top last:border-0">{children}</td>
-          },
-
-          blockquote({ children }) {
-            return (
-              <blockquote className="my-3 border-l-2 border-primary/60 pl-4 italic text-muted-foreground">
-                {children}
-              </blockquote>
-            )
-          },
-
-          hr() {
-            return <hr className="my-6 border-border" />
-          },
-
-          img({ src, alt }) {
-            // eslint-disable-next-line @next/next/no-img-element
-            return <img src={src as string} alt={alt ?? ""} className="my-4 h-auto max-w-full rounded-lg" />
-          },
-        }}
+        components={components}
       >
         {children}
       </ReactMarkdown>
     </div>
   )
+}
+
+function markdownComponents(fileLinks: MarkdownProps["fileLinks"]): Components {
+  return {
+    code({ className: codeClass, children: codeChildren, ...props }: any) {
+      const match = /language-(\w+)/.exec(codeClass || "")
+
+      if (!props.inline && match?.[1] === "mermaid") {
+        return <MermaidBlock source={String(codeChildren).replace(/\n$/, "")} />
+      }
+
+      if (!props.inline && match) {
+        return (
+          <CodeBlock
+            language={match[1]}
+            value={String(codeChildren).replace(/\n$/, "")}
+          />
+        )
+      }
+
+      const text = String(codeChildren)
+      const codeClasses =
+        "rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[0.85em] text-primary"
+
+      // Turn a cited path into a link to the file viewer.
+      const citation = fileLinks ? parseCitation(text) : null
+      if (fileLinks && citation) {
+        const query = `file=${encodeURIComponent(citation.path)}${
+          citation.lines ? `&lines=${citation.lines}` : ""
+        }`
+        return (
+          <CitationLink
+            href={`/${fileLinks.username}/${fileLinks.repo}?${query}`}
+            title={`Open ${text}`}
+            className={codeClasses}
+          >
+            {codeChildren}
+          </CitationLink>
+        )
+      }
+
+      return (
+        <code className={codeClasses} {...props}>
+          {codeChildren}
+        </code>
+      )
+    },
+
+    a({ href, children }) {
+      return (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-primary underline-offset-2 hover:underline"
+        >
+          <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
+        </a>
+      )
+    },
+
+    p({ children }) {
+      return <p className="mb-3 leading-relaxed last:mb-0">{children}</p>
+    },
+
+    ul({ children }) {
+      return <ul className="my-3 list-disc space-y-1 pl-5">{children}</ul>
+    },
+
+    ol({ children }) {
+      return <ol className="my-3 list-decimal space-y-1 pl-5">{children}</ol>
+    },
+
+    li({ children }) {
+      return <li className="pl-1 leading-relaxed">{children}</li>
+    },
+
+    h1({ children }) {
+      return <h1 className="mb-3 mt-6 font-head text-2xl font-bold first:mt-0">{children}</h1>
+    },
+    h2({ children }) {
+      return <h2 className="mb-2.5 mt-6 font-head text-xl font-bold first:mt-0">{children}</h2>
+    },
+    h3({ children }) {
+      return <h3 className="mb-2 mt-5 font-head text-base font-semibold first:mt-0">{children}</h3>
+    },
+
+    // Tables scroll inside their own container so a wide table never
+    // forces the surrounding pane to scroll horizontally.
+    table({ children }) {
+      return (
+        <div className="my-4 overflow-x-auto rounded-lg border border-border">
+          <table className="w-full text-left text-sm">{children}</table>
+        </div>
+      )
+    },
+    th({ children }) {
+      return (
+        <th className="border-b border-border bg-muted px-4 py-2 font-medium text-foreground">
+          {children}
+        </th>
+      )
+    },
+    td({ children }) {
+      return <td className="border-b border-border px-4 py-2 align-top last:border-0">{children}</td>
+    },
+
+    blockquote({ children }) {
+      return (
+        <blockquote className="my-3 border-l-2 border-primary/60 pl-4 italic text-muted-foreground">
+          {children}
+        </blockquote>
+      )
+    },
+
+    hr() {
+      return <hr className="my-6 border-border" />
+    },
+
+    img({ src, alt }) {
+      // eslint-disable-next-line @next/next/no-img-element
+      return <img src={src as string} alt={alt ?? ""} className="my-4 h-auto max-w-full rounded-lg" />
+    },
+  }
 }

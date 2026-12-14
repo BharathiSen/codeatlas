@@ -1,6 +1,6 @@
 import { after, NextResponse } from "next/server";
 import { fetchFileContent } from "@/lib/github";
-import { generateWithFallback, MODEL_NAME, streamWithFallback } from "@/lib/gemini";
+import { describeGenerationFailure, generateWithFallback, MODEL_NAME, streamWithFallback } from "@/lib/gemini";
 import { logger } from '@/lib/logger';
 import {
   buildPrompt,
@@ -528,7 +528,8 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
           } catch (error) {
             const message = error instanceof Error ? error.message : 'Unknown error';
             logger.error(`Streaming failed: ${message}`, { prefix: 'Gemini' });
-            send({ type: 'error', code: ErrorCode.GENERATION_FAILED, error: message });
+            const { code, error: reason } = describeGenerationFailure(message);
+            send({ type: 'error', code, error: reason });
           } finally {
             clearTimeout(timeoutId);
             controller.close();
@@ -592,21 +593,9 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
     }
 
     // Provider quota exhaustion is upstream, not the caller's daily budget —
-    // distinguish it so the client does not report a limit the user has not hit.
-    const isUpstreamQuota = /quota|rate limit|429|RESOURCE_EXHAUSTED/i.test(errorMessage);
-    if (isUpstreamQuota) {
-      return apiError(
-        ErrorCode.UPSTREAM_RATE_LIMITED,
-        'The AI provider is rate-limiting requests right now. Please try again shortly.',
-        503
-      );
-    }
-
-    return apiError(
-      ErrorCode.GENERATION_FAILED,
-      `Failed to process request: ${errorMessage}`,
-      500
-    );
+    // distinguished so the client does not report a limit the user has not hit.
+    const failure = describeGenerationFailure(errorMessage);
+    return apiError(failure.code, failure.error, failure.status);
   }
 }
 

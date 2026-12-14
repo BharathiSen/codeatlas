@@ -1,7 +1,7 @@
 "use client"
 
 import type React from "react"
-import { useState, useRef, useEffect } from "react"
+import { memo, useState, useRef, useEffect, useLayoutEffect } from "react"
 import { ConversationMenu } from "@/components/conversation-menu"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -32,6 +32,17 @@ const CODEATLAS_REPO_NAME = process.env.NEXT_PUBLIC_CODEATLAS_REPO_NAME || ""
  * own limit; sending fewer here keeps the request body small.
  */
 const MAX_HISTORY_TURNS = 8
+
+/** Messages kept in the browser per repository, so a reload does not wipe the chat. */
+const MAX_SAVED_MESSAGES = 60
+
+/** How close to the bottom (px) still counts as "following" a streaming answer. */
+const FOLLOW_THRESHOLD_PX = 80
+
+const storageKey = (username: string, repo: string) => `codeatlas:chat:${username}/${repo}`
+
+const clockTime = (date: Date = new Date()) =>
+  date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 
 interface AiAssistantProps {
   username: string
@@ -68,6 +79,30 @@ function describeGrounding({ used, chunks, reason, cached }: Grounding): string 
   return cached ? `${source} · cached answer` : source
 }
 
+/**
+ * What to tell the visitor when the server refused a question. The server's
+ * daily-limit message carries its own clock time, which is the server's time
+ * zone, so the reset time is formatted here from `resetAt` instead.
+ */
+function describeRefusal(body: {
+  code?: string
+  error?: string
+  details?: { rateLimit?: { limit?: number; resetAt?: number } }
+}): string {
+  const rateLimit = body.details?.rateLimit
+  if (body.code === "rate_limited" && rateLimit?.resetAt) {
+    const all = rateLimit.limit ? `all ${rateLimit.limit}` : "all your"
+    const reset = new Date(rateLimit.resetAt * 1000)
+    // The window is a rolling day, so the reset is often tomorrow at an earlier clock time.
+    const day = reset.toDateString() === new Date().toDateString() ? "" : " tomorrow"
+    return `You've used ${all} questions for today. The limit resets at ${clockTime(reset)}${day}.`
+  }
+  if (body.code === "quota_unavailable") {
+    return "Questions are paused for a moment because the quota service can't be reached. Please try again shortly."
+  }
+  return body.error || "The answer could not be generated. Please try again."
+}
+
 interface QuickPromptButtonProps {
   icon: React.ReactNode
   label: string
@@ -89,11 +124,6 @@ const QuickPromptButton = ({ icon, label, onClick }: QuickPromptButtonProps) => 
 export default function AiAssistant({ username, repo }: AiAssistantProps) {
   const searchParams = useSearchParams()
   const filePath = searchParams?.get("file") || null
-  const [mounted, setMounted] = useState(false)
-
-  useEffect(() => {
-    setMounted(true)
-  }, [])
 
   const greeting: Message = {
     role: "assistant",
@@ -110,14 +140,79 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [isStreaming, setIsStreaming] = useState(false)
-  const messagesEndRef = useRef<HTMLDivElement>(null)
+  /** True once the saved chat has been read back, so the empty initial state never overwrites it. */
+  const [restored, setRestored] = useState(false)
+  const contentRef = useRef<HTMLDivElement>(null)
+  /** Whether the view follows new text: false once the visitor scrolls up to read. */
+  const followRef = useRef(true)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
   const { stars, loading: starsLoading, error: starsError } = useGithubStars(CODEATLAS_REPO_OWNER, CODEATLAS_REPO_NAME)
 
+  /*
+   * Restore this repository's chat after a reload. Read in an effect, not the
+   * initial state, so the server render and the first client render agree.
+   * Signed-in conversations are also saved server-side; this covers everyone.
+   */
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
-  }, [messages])
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey(username, repo)) ?? "null")
+      if (Array.isArray(saved?.messages) && saved.messages.length > 0) {
+        setMessages([greeting, ...saved.messages])
+        setConversationId(typeof saved.conversationId === "string" ? saved.conversationId : null)
+      }
+    } catch {
+      // Unreadable or blocked storage: start fresh rather than fail.
+    }
+    setRestored(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per repository
+  }, [username, repo])
+
+  // Saved between answers, not on every streamed chunk.
+  useEffect(() => {
+    if (!restored || isLoading) return
+    try {
+      const turns = messages.slice(1).slice(-MAX_SAVED_MESSAGES)
+      if (turns.length === 0) localStorage.removeItem(storageKey(username, repo))
+      else localStorage.setItem(storageKey(username, repo), JSON.stringify({ conversationId, messages: turns }))
+    } catch {
+      // Storage full or disabled: the chat still works, it just won't survive a reload.
+    }
+  }, [restored, isLoading, messages, conversationId, username, repo])
+
+  /*
+   * Scroll the chat's own viewport. `scrollIntoView` also scrolls every
+   * ancestor — including the `overflow-hidden` page shell — so each chunk of
+   * a streamed answer nudged the whole layout. Smooth scrolling per chunk also
+   * queued dozens of competing animations; jumping is steadier.
+   */
+  const viewport = () =>
+    contentRef.current?.closest<HTMLElement>("[data-radix-scroll-area-viewport]") ?? null
+
+  useEffect(() => {
+    const element = viewport()
+    if (!element) return
+    const onScroll = () => {
+      followRef.current =
+        element.scrollHeight - element.scrollTop - element.clientHeight < FOLLOW_THRESHOLD_PX
+    }
+    element.addEventListener("scroll", onScroll, { passive: true })
+    // Diagrams and highlighted code finish drawing after the text arrives;
+    // keep following when that late content makes the list taller.
+    const resize = new ResizeObserver(() => {
+      if (followRef.current) element.scrollTop = element.scrollHeight
+    })
+    if (contentRef.current?.parentElement) resize.observe(contentRef.current.parentElement)
+    return () => {
+      element.removeEventListener("scroll", onScroll)
+      resize.disconnect()
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const element = viewport()
+    if (element && followRef.current) element.scrollTop = element.scrollHeight
+  }, [messages, isLoading])
 
   useEffect(() => {
     if (!isLoading) inputRef.current?.focus()
@@ -145,11 +240,13 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
 
   const sendMessage = async () => {
     const userInput = input
-    const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    const userMessage: Message = { role: "user", content: userInput, timestamp }
+    const userMessage: Message = { role: "user", content: userInput, timestamp: clockTime() }
+    followRef.current = true
     setMessages((prev) => [...prev, userMessage])
     setInput("")
     setIsLoading(true)
+    // Declared out here so a failure can keep whatever had already streamed.
+    let answer = ""
     try {
       const baseUrl =
         typeof window !== "undefined"
@@ -184,27 +281,39 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
 
       if (!isStream) {
         const data = await response.json()
-        throw new Error(data.error || "Failed to generate response")
+        if (data.details?.rateLimit) {
+          window.dispatchEvent(new CustomEvent("aiRateLimitUpdate", { detail: data.details.rateLimit }))
+        }
+        throw new Error(describeRefusal(data))
       }
 
       // Placeholder message that fills in as chunks arrive.
-      const startedAt = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      const startedAt = clockTime()
       setMessages((prev) => [...prev, { role: "assistant", content: "", timestamp: startedAt }])
       setIsStreaming(true)
 
       const reader = response.body!.getReader()
       const decoder = new TextDecoder()
       let buffer = ""
-      let answer = ""
       let streamError: string | null = null
 
-      const applyChunk = (text: string) => {
-        answer += text
+      /*
+       * Chunks arrive faster than the screen redraws. Rendering each one
+       * re-parsed the markdown dozens of times a second; one render per frame
+       * shows the same text without the stutter.
+       */
+      let frame = 0
+      const flush = () => {
+        frame = 0
         setMessages((prev) => {
           const next = [...prev]
-          next[next.length - 1] = { role: "assistant", content: answer, timestamp: startedAt }
+          next[next.length - 1] = { ...next[next.length - 1], content: answer }
           return next
         })
+      }
+      const applyChunk = (text: string) => {
+        answer += text
+        if (!frame) frame = requestAnimationFrame(flush)
       }
 
       // NDJSON: one JSON event per line, so split on newlines and keep the remainder.
@@ -248,20 +357,31 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
         }
       }
 
+      if (frame) cancelAnimationFrame(frame)
+      flush()
       setIsStreaming(false)
 
       if (streamError) throw new Error(streamError)
-      if (!answer.trim()) throw new Error("No response received.")
+      if (!answer.trim()) throw new Error("No answer came back. Please try again.")
     } catch (error) {
       console.error("Error generating response:", error)
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: "Sorry, I encountered an error while processing your request. Please try again.",
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        },
-      ])
+      // A dropped connection surfaces as a bare TypeError; say what it means.
+      const reason =
+        error instanceof TypeError
+          ? "Couldn't reach CodeAtlas. Check your connection and try again."
+          : error instanceof Error
+            ? error.message
+            : "The answer could not be generated. Please try again."
+      setMessages((prev) => {
+        // Keep a partly streamed answer and say why it stopped, rather than
+        // leaving it cut off with an unrelated error bubble underneath.
+        const last = prev[prev.length - 1]
+        if (answer.trim() && last?.role === "assistant") {
+          return [...prev.slice(0, -1), { ...last, content: `${answer}\n\n---\n\n*Answer interrupted: ${reason}*` }]
+        }
+        if (last?.role === "assistant" && !last.content) prev = prev.slice(0, -1)
+        return [...prev, { role: "assistant", content: reason, timestamp: clockTime() }]
+      })
     } finally {
       setIsLoading(false)
       setIsStreaming(false)
@@ -285,15 +405,13 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
       if (!body.success) return
 
       setConversationId(body.data.id)
+      followRef.current = true
       setMessages([
         greeting,
         ...body.data.messages.map((message: { role: Message["role"]; content: string; createdAt: string }) => ({
           role: message.role,
           content: message.content,
-          timestamp: new Date(message.createdAt).toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
+          timestamp: clockTime(new Date(message.createdAt)),
         })),
       ])
     } catch {
@@ -352,49 +470,7 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
       <ScrollArea className="flex-1 min-h-0">
         <div className="flex flex-col gap-6 p-6">
           {messages.map((message, index) => (
-            <div
-              key={index}
-              className={`flex gap-4 ${message.role === "user" ? "flex-row-reverse" : "flex-row"}`}
-            >
-              {/* Avatar */}
-              <Avatar className="h-8 w-8 border border-border shadow-sm shrink-0">
-                {message.role === "assistant" ? (
-                  <div className="h-full w-full bg-muted flex items-center justify-center overflow-hidden">
-                    <Image src="/logo.svg" alt="CodeAtlas AI" width={20} height={20} className="w-5 h-5" />
-                  </div>
-                ) : (
-                  <div className="h-full w-full bg-muted flex items-center justify-center">
-                    <User className="h-4 w-4 text-blue-400" />
-                  </div>
-                )}
-              </Avatar>
-
-              {/* Message Bubble */}
-              <div className={`flex flex-col max-w-[85%] min-w-0 ${message.role === "user" ? "items-end" : "items-start"}`}>
-                <div className="flex items-center gap-2 mb-1 px-1">
-                  <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-                    {message.role === "assistant" ? "CodeAtlas" : "You"}
-                  </span>
-                  <span className="text-[10px] text-muted-foreground">
-                    {message.timestamp || (mounted ? new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "")}
-                  </span>
-                </div>
-
-                <div
-                  className={`rounded-2xl px-5 py-3 shadow-sm text-sm leading-relaxed min-w-0 w-full ${message.role === "user"
-                    ? "bg-primary text-primary-foreground rounded-tr-sm"
-                    : "bg-muted border border-border text-foreground rounded-tl-sm"
-                    }`}
-                >
-                  <Markdown fileLinks={{ username, repo }}>{message.content}</Markdown>
-                </div>
-                {message.grounding && (
-                  <span className="mt-1 px-1 font-mono text-[10px] text-muted-foreground">
-                    {describeGrounding(message.grounding)}
-                  </span>
-                )}
-              </div>
-            </div>
+            <ChatMessage key={index} message={message} username={username} repo={repo} />
           ))}
 
           {isLoading && !isStreaming && (
@@ -418,7 +494,7 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
               </div>
             </div>
           )}
-          <div ref={messagesEndRef} className="h-4" />
+          <div ref={contentRef} className="h-4" />
         </div>
       </ScrollArea>
 
@@ -495,3 +571,59 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
     </div>
   )
 }
+
+/**
+ * One message. Memoised so a streaming answer re-renders only itself: earlier
+ * messages keep their object identity across updates, so their markdown,
+ * highlighted code and diagrams are not rebuilt on every chunk.
+ */
+const ChatMessage = memo(function ChatMessage({
+  message,
+  username,
+  repo,
+}: {
+  message: Message
+  username: string
+  repo: string
+}) {
+  return (
+    <div className={`flex gap-4 ${message.role === "user" ? "flex-row-reverse" : "flex-row"}`}>
+      <Avatar className="h-8 w-8 border border-border shadow-sm shrink-0">
+        {message.role === "assistant" ? (
+          <div className="h-full w-full bg-muted flex items-center justify-center overflow-hidden">
+            <Image src="/logo.svg" alt="CodeAtlas AI" width={20} height={20} className="w-5 h-5" />
+          </div>
+        ) : (
+          <div className="h-full w-full bg-muted flex items-center justify-center">
+            <User className="h-4 w-4 text-blue-400" />
+          </div>
+        )}
+      </Avatar>
+
+      <div className={`flex flex-col max-w-[85%] min-w-0 ${message.role === "user" ? "items-end" : "items-start"}`}>
+        <div className="flex items-center gap-2 mb-1 px-1">
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+            {message.role === "assistant" ? "CodeAtlas" : "You"}
+          </span>
+          {message.timestamp && (
+            <span className="text-[10px] text-muted-foreground">{message.timestamp}</span>
+          )}
+        </div>
+
+        <div
+          className={`rounded-2xl px-5 py-3 shadow-sm text-sm leading-relaxed min-w-0 w-full ${message.role === "user"
+            ? "bg-primary text-primary-foreground rounded-tr-sm"
+            : "bg-muted border border-border text-foreground rounded-tl-sm"
+            }`}
+        >
+          <Markdown fileLinks={{ username, repo }}>{message.content}</Markdown>
+        </div>
+        {message.grounding && (
+          <span className="mt-1 px-1 font-mono text-[10px] text-muted-foreground">
+            {describeGrounding(message.grounding)}
+          </span>
+        )}
+      </div>
+    </div>
+  )
+})

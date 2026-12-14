@@ -47,7 +47,9 @@ vi.mock("@/lib/redis-cache-manager", () => ({
   },
 }))
 
-vi.mock("@/lib/gemini", () => ({
+vi.mock("@/lib/gemini", async (importOriginal) => ({
+  // The real failure wording, so error paths are tested as visitors see them.
+  describeGenerationFailure: (await importOriginal<typeof import("@/lib/gemini")>()).describeGenerationFailure,
   generateWithFallback: vi.fn(async () => "a grounded answer"),
   streamWithFallback: vi.fn(async function* () {
     yield "partial "

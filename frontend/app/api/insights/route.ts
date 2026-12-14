@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { logger } from '@/lib/logger';
 import { RedisCacheManager } from '@/lib/redis-cache-manager';
-import { generateWithFallback } from '@/lib/gemini';
+import { describeGenerationFailure, generateWithFallback } from '@/lib/gemini';
 import { RateLimiter } from '@/lib/rate-limiter';
 import { getQuotaSubject } from '@/lib/auth';
 import { apiError, apiSuccess, ErrorCode, isValidRepoSegment } from '@/lib/api-response';
@@ -206,15 +206,8 @@ ${instruction}`;
     const message = error instanceof Error ? error.message : 'Unknown error';
     logger.error(`Insight generation failed: ${message}`, { prefix: 'Insights' });
 
-    if (/quota|rate limit|429|RESOURCE_EXHAUSTED/i.test(message)) {
-      return apiError(
-        ErrorCode.UPSTREAM_RATE_LIMITED,
-        'The AI provider is rate-limiting requests right now. Please try again shortly.',
-        503
-      );
-    }
-
-    return apiError(ErrorCode.GENERATION_FAILED, `Failed to generate analysis: ${message}`, 500);
+    const failure = describeGenerationFailure(message);
+    return apiError(failure.code, failure.error, failure.status);
   }
 }
 
