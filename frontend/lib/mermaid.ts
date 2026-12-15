@@ -110,3 +110,27 @@ export function repairMermaid(source: string): string {
 
   return lines.map((line, index) => (index <= header ? line : repairLine(line))).join('\n');
 }
+
+/** Mermaid diagram types, as their first word is spelled. */
+const DIAGRAM_TYPES = [
+  'flowchart', 'graph', 'sequenceDiagram', 'classDiagram', 'stateDiagram', 'erDiagram',
+  'gantt', 'pie', 'journey', 'mindmap', 'timeline',
+] as const;
+
+/**
+ * The Mermaid source in a fenced block, or null when the block is not a diagram.
+ *
+ * The prompts ask for a ```mermaid fence, but the model sometimes names the
+ * diagram type instead — ```flowchart, with the `flowchart TD` header left out
+ * of the body — and that block rendered as plain code. A fence named after a
+ * diagram type is read as Mermaid, its header restored when missing.
+ */
+export function mermaidFromFence(language: string | undefined, code: string): string | null {
+  if (!language) return null;
+  if (language.toLowerCase() === 'mermaid') return code;
+  const type = DIAGRAM_TYPES.find((t) => t.toLowerCase() === language.toLowerCase());
+  if (!type) return null;
+  if (new RegExp(`^\\s*${type}\\b`, 'i').test(code)) return code;
+  const header = type === 'flowchart' || type === 'graph' ? `${type} TD` : type;
+  return `${header}\n${code}`;
+}

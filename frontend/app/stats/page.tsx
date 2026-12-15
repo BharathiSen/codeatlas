@@ -60,8 +60,8 @@ function Stages({ total }: { total: DayStats }) {
                 <span className="text-foreground">{label}</span>
                 <span className="ml-2 text-xs">{note}</span>
               </td>
-              <td className="px-4 py-2 text-right font-mono">{seconds(value.p50Ms)}</td>
-              <td className="px-4 py-2 text-right font-mono">{seconds(value.p95Ms)}</td>
+              <td className="whitespace-nowrap px-4 py-2 text-right font-mono">{seconds(value.p50Ms)}</td>
+              <td className="whitespace-nowrap px-4 py-2 text-right font-mono">{seconds(value.p95Ms)}</td>
             </tr>
           ))}
         </tbody>
@@ -83,13 +83,14 @@ function Tile({ label, value, note }: { label: string; value: string; note?: str
 function Week({ days }: { days: DayStats[] }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-border">
-      <table className="w-full text-left text-[13px]">
+      {/* Phones: tighter cells and no Cached column, so the latency columns are not cut off. */}
+      <table className="w-full whitespace-nowrap text-left text-[13px] [&_td]:px-3 [&_th]:px-3 sm:[&_td]:px-4 sm:[&_th]:px-4">
         <thead>
           <tr className="text-muted-foreground">
             <th className="px-4 py-2 font-medium">Day (UTC)</th>
             <th className="px-4 py-2 text-right font-medium">Answers</th>
             <th className="px-4 py-2 text-right font-medium">Grounded</th>
-            <th className="px-4 py-2 text-right font-medium">Cached</th>
+            <th className="hidden px-4 py-2 text-right font-medium sm:table-cell">Cached</th>
             <th className="px-4 py-2 text-right font-medium">p50</th>
             <th className="px-4 py-2 text-right font-medium">p95</th>
           </tr>
@@ -100,7 +101,7 @@ function Week({ days }: { days: DayStats[] }) {
               <td className="px-4 py-2 text-foreground">{day.day}</td>
               <td className="px-4 py-2 text-right">{day.answers}</td>
               <td className="px-4 py-2 text-right">{share(day.retrievalUsed, day.answers)}</td>
-              <td className="px-4 py-2 text-right">{share(day.cached, day.answers)}</td>
+              <td className="hidden px-4 py-2 text-right sm:table-cell">{share(day.cached, day.answers)}</td>
               <td className="px-4 py-2 text-right">{seconds(day.p50Ms)}</td>
               <td className="px-4 py-2 text-right">{seconds(day.p95Ms)}</td>
             </tr>

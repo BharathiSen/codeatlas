@@ -19,7 +19,9 @@ import { logger } from '@/lib/logger';
  * spend money.
  */
 
-const STATUS_TIMEOUT_MS = 5_000;
+// The first call after a quiet spell opens the vector-store connection and has
+// taken over 5 s, which reported a fully indexed repository as unavailable.
+const STATUS_TIMEOUT_MS = 10_000;
 
 async function handler(req: NextRequest) {
   const { searchParams } = new URL(req.url);

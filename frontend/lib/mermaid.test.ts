@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { MERMAID_LABEL_RULE, repairMermaid } from "./mermaid"
+import { MERMAID_LABEL_RULE, mermaidFromFence, repairMermaid } from "./mermaid"
 
 describe("repairMermaid", () => {
   it("quotes a square label that holds parentheses — the observed failure", () => {
@@ -65,5 +65,27 @@ describe("MERMAID_LABEL_RULE", () => {
   it("tells the model to quote labels, with an example", () => {
     expect(MERMAID_LABEL_RULE).toMatch(/double quotes/i)
     expect(MERMAID_LABEL_RULE).toContain('A["')
+  })
+})
+
+describe("mermaidFromFence", () => {
+  it("reads a mermaid fence as written", () => {
+    expect(mermaidFromFence("mermaid", "flowchart LR\n  A --> B")).toBe("flowchart LR\n  A --> B")
+  })
+
+  it("restores the header of a fence named after its diagram type — the observed failure", () => {
+    expect(mermaidFromFence("flowchart", '    A["App"] --> B["lib/index.js"]')).toBe(
+      'flowchart TD\n    A["App"] --> B["lib/index.js"]'
+    )
+    expect(mermaidFromFence("sequenceDiagram", "  A->>B: hi")).toBe("sequenceDiagram\n  A->>B: hi")
+  })
+
+  it("keeps a header that is already there", () => {
+    expect(mermaidFromFence("graph", "graph LR\n  A --> B")).toBe("graph LR\n  A --> B")
+  })
+
+  it("leaves ordinary code blocks alone", () => {
+    expect(mermaidFromFence("js", "const graph = 1")).toBeNull()
+    expect(mermaidFromFence(undefined, "A --> B")).toBeNull()
   })
 })

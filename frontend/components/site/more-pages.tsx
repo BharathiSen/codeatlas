@@ -1,4 +1,5 @@
-import { MORE_PAGES } from "@/lib/site-content"
+import Link from "next/link"
+import { EXAMPLE_REPOS, MORE_PAGES } from "@/lib/site-content"
 
 /** Tiny abstract previews — suggestive of each surface, not screenshots. */
 function Preview({ kind }: { kind: (typeof MORE_PAGES)[number]["preview"] }) {
@@ -90,23 +91,28 @@ function Preview({ kind }: { kind: (typeof MORE_PAGES)[number]["preview"] }) {
 export function MorePages() {
   return (
     <section className="mx-auto max-w-[1280px] px-6 pb-20 lg:px-8">
-      <h2 className="m-0 mb-7 font-head text-[26px] font-bold tracking-[-0.02em] text-foreground">
-        More pages
+      <h2 className="m-0 mb-2 font-head text-[26px] font-bold tracking-[-0.02em] text-foreground">
+        Inside the workspace
       </h2>
+      <p className="m-0 mb-7 text-sm text-muted-foreground">
+        Each card opens the live <span className="font-mono text-foreground">{EXAMPLE_REPOS[0]}</span> example.
+      </p>
 
       <ul className="grid list-none grid-cols-1 gap-4 p-0 sm:grid-cols-2 lg:grid-cols-5">
         {MORE_PAGES.map((page) => (
-          <li
-            key={page.title}
-            className="ca-glow-hover rounded-xl border border-border bg-card p-4"
-          >
-            <h3 className="m-0 mb-3 font-head text-[15px] font-bold text-foreground">
-              {page.title}
-            </h3>
-            <Preview kind={page.preview} />
-            <p className="m-0 mt-3 text-[13px] leading-relaxed text-muted-foreground">
-              {page.desc}
-            </p>
+          <li key={page.title}>
+            <Link
+              href={`/${EXAMPLE_REPOS[0]}${page.query ?? ""}`}
+              className="ca-glow-hover block h-full rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <h3 className="m-0 mb-3 font-head text-[15px] font-bold text-foreground">
+                {page.title}
+              </h3>
+              <Preview kind={page.preview} />
+              <p className="m-0 mt-3 text-[13px] leading-relaxed text-muted-foreground">
+                {page.desc}
+              </p>
+            </Link>
           </li>
         ))}
       </ul>

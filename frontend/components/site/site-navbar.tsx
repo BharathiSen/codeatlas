@@ -27,11 +27,14 @@ export function SiteNavbar({ authControl, mobileAuthControl }: SiteNavbarProps) 
   const [open, setOpen] = useState(false)
   const { stars, error: starsError } = useGithubStars(REPO_OWNER, REPO_NAME)
 
-  const isActive = (href: string) => {
-    const [path] = href.split("#")
-    if (!path || path === "/") return pathname === "/"
-    return pathname?.startsWith(path)
-  }
+  /*
+   * Only real pages are "current". The landing page's section anchors
+   * (/#platform, /#how-it-works) both resolved to "/", so on the home page two
+   * links claimed aria-current="page" at once.
+   */
+  const isActive = (href: string) => !href.includes("#") && Boolean(pathname?.startsWith(href))
+  // On the sign-in page itself, a "Sign in" button in the bar only points back here.
+  const showAuth = pathname !== "/signin"
 
   return (
     <header className="sticky top-0 z-50 border-b border-border bg-background/85 backdrop-blur-md">
@@ -75,7 +78,7 @@ export function SiteNavbar({ authControl, mobileAuthControl }: SiteNavbarProps) 
             </a>
           )}
 
-          {authControl}
+          {showAuth && authControl}
 
           <Link
             href="/#map"
@@ -120,7 +123,7 @@ export function SiteNavbar({ authControl, mobileAuthControl }: SiteNavbarProps) 
             Get started
           </Link>
 
-          {mobileAuthControl && <div className="mt-2">{mobileAuthControl}</div>}
+          {showAuth && mobileAuthControl && <div className="mt-2">{mobileAuthControl}</div>}
         </div>
       )}
     </header>

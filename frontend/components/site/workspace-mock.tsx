@@ -14,8 +14,8 @@ import { LogoMark } from "@/components/site/logo-mark"
 /*
  * Every surface and figure below exists in the product. The repository is one of
  * the landing page's own example chips, and the numbers are from the production
- * deployment on 2026-12-06: 17 files, 24 chunks indexed, 14 retrieved for one
- * answer (D-50). The previous mock showed vercel/next.js as "Indexed" with
+ * deployment: 17 files, 14 retrieved for one answer (D-50), and 45 chunks indexed
+ * as of 2026-12-16 (24 on 2026-12-06, before the chunker changed). The previous mock showed vercel/next.js as "Indexed" with
  * 45,321 files — a 2.5 GB repository the 10 MB limit refuses (D-41) — and a
  * 1,000-request quota the product has never had.
  */
@@ -30,7 +30,7 @@ const SIDEBAR_ITEMS = [
 ]
 
 const STATS = [
-  { label: "Chunks indexed", value: "24", note: "tree-sitter + windowed" },
+  { label: "Chunks indexed", value: "45", note: "tree-sitter + windowed" },
   { label: "Retrieved", value: "14", note: "chunks for this answer" },
   { label: "Fusion", value: "RRF", note: "dense + keyword, k = 60" },
   { label: "Re-index", value: "0 embeds", note: "unchanged files skipped" },

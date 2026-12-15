@@ -46,8 +46,18 @@ export const TRUST_ITEMS: { icon: string; title: string; note: string }[] = [
   { icon: "code", title: "Open source", note: "MIT License" },
 ]
 
-/** Cards in the "More pages" row, each previewing a workspace surface. */
-export const MORE_PAGES: { title: string; desc: string; preview: "chat" | "graph" | "tree" | "meter" | "diagram" }[] = [
+/** Cards in the "Inside the workspace" row, each previewing a workspace surface. */
+/*
+ * Each card opens the first example repository's workspace, where the surface it
+ * describes is live; they looked like links and led nowhere.
+ */
+export const MORE_PAGES: {
+  title: string
+  desc: string
+  preview: "chat" | "graph" | "tree" | "meter" | "diagram"
+  /** Query appended to the example workspace's URL. */
+  query?: string
+}[] = [
   {
     title: "Chat",
     desc: "Ask anything about the repo. Answers cite files and line ranges you can open.",
@@ -67,6 +77,7 @@ export const MORE_PAGES: { title: string; desc: string; preview: "chat" | "graph
     title: "Code Explorer",
     desc: "Explore the full tree with syntax highlighting and quick preview.",
     preview: "tree",
+    query: "?file=lib%2Findex.js",
   },
   {
     title: "Usage & Limits",

@@ -322,7 +322,7 @@ export function CommandBar() {
               handleAnalyze()
             }
           }}
-          placeholder="github.com/owner/repository"
+          placeholder="owner/repository"
           aria-label="GitHub repository URL or owner/name"
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? "command-bar-error" : undefined}

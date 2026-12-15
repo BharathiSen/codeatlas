@@ -7,7 +7,7 @@ import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import rehypeRaw from "rehype-raw"
 import { CodeBlock } from "@/components/code-block"
-import { repairMermaid } from "@/lib/mermaid"
+import { mermaidFromFence, repairMermaid } from "@/lib/mermaid"
 import { cn } from "@/lib/utils"
 
 interface MarkdownProps {
@@ -198,9 +198,8 @@ function markdownComponents(fileLinks: MarkdownProps["fileLinks"]): Components {
     code({ className: codeClass, children: codeChildren, ...props }: any) {
       const match = /language-(\w+)/.exec(codeClass || "")
 
-      if (!props.inline && match?.[1] === "mermaid") {
-        return <MermaidBlock source={String(codeChildren).replace(/\n$/, "")} />
-      }
+      const diagram = props.inline ? null : mermaidFromFence(match?.[1], String(codeChildren).replace(/\n$/, ""))
+      if (diagram) return <MermaidBlock source={diagram} />
 
       if (!props.inline && match) {
         return (

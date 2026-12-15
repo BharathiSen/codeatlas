@@ -82,13 +82,14 @@ export function AIRateLimit() {
         <TooltipTrigger>
           <div className="flex items-center gap-2">
             <Sparkles className={`h-4 w-4 ${isEmpty ? 'text-red-500' : isLow ? 'text-yellow-500' : 'text-primary'}`} />
-            <div className="w-16 flex items-center gap-1.5">
-              <span className={`text-xs font-medium ${isEmpty ? 'text-red-500' : isLow ? 'text-yellow-500' : 'text-foreground'}`}>
-                {rateLimit.remaining}
+            <div className="flex items-center gap-1.5">
+              {/* "left" because a bare number beside a bar did not say what it counted. */}
+              <span className={`whitespace-nowrap text-xs font-medium ${isEmpty ? 'text-red-500' : isLow ? 'text-yellow-500' : 'text-foreground'}`}>
+                {rateLimit.remaining} left
               </span>
               <Progress
                 value={percentage}
-                className="h-1.5 w-full"
+                className="h-1.5 w-10"
                 indicatorClassName={`${
                   isEmpty
                     ? 'bg-red-500'

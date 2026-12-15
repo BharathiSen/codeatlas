@@ -467,6 +467,7 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
                     <div className="h-2 w-2 bg-primary/50 rounded-full animate-bounce" style={{ animationDelay: "0ms" }} />
                     <div className="h-2 w-2 bg-primary/50 rounded-full animate-bounce" style={{ animationDelay: "150ms" }} />
                     <div className="h-2 w-2 bg-primary/50 rounded-full animate-bounce" style={{ animationDelay: "300ms" }} />
+                    <WaitingStatus />
                   </div>
                 </div>
               </div>
@@ -555,6 +556,32 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
  * messages keep their object identity across updates, so their markdown,
  * highlighted code and diagrams are not rebuilt on every chunk.
  */
+/*
+ * What the wait is for, until the first words arrive. Retrieval and prompt
+ * assembly finish before the stream opens, so there is no stage to report from
+ * the server; the copy is by elapsed time and claims no more than is true. It
+ * keeps its own one-second clock so the rest of the chat does not re-render.
+ */
+function WaitingStatus() {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds((s) => s + 1), 1000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const text =
+    seconds < 6
+      ? "Finding the relevant code…"
+      : seconds < 15
+        ? "Reading it and drafting the answer…"
+        : "Still working — busy periods can take up to half a minute…"
+  return (
+    <span className="ml-2 text-xs text-muted-foreground" aria-live="polite">
+      {text}
+    </span>
+  )
+}
+
 const ChatMessage = memo(function ChatMessage({
   message,
   username,

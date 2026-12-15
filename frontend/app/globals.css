@@ -398,3 +398,19 @@ code {
 .prose tr:nth-child(even) {
   background-color: hsl(var(--muted) / 0.5);
 }
+
+/*
+ * The chat's quick-prompt row scrolls sideways; these were referenced but never
+ * defined, so a scrollbar showed under the chips and the last one was cut hard.
+ */
+@layer utilities {
+  .scrollbar-hide {
+    scrollbar-width: none;
+  }
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+  .mask-linear-fade {
+    mask-image: linear-gradient(to right, #000 85%, transparent);
+  }
+}

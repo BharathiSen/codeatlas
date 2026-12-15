@@ -71,10 +71,21 @@ function getFileType(filePath: string): 'image' | 'pdf' | 'markdown' | 'text' | 
   }
 }
 
+const README = /^readme(\.(md|markdown|rst|txt))?$/i;
+
+function topLevelReadme(files: { path: string; type: string }[] | undefined): string | null {
+  return files?.find((file) => file.type === 'file' && README.test(file.path))?.path ?? null;
+}
+
 export default function FileViewer({ repoData }: FileViewerProps) {
   const searchParams = useSearchParams();
   const pathname = usePathname();
-  const filePath = searchParams?.get("file");
+  /*
+   * With no file in the link, show the repository's README rather than an empty
+   * pane. Only the viewer falls back: the URL is left alone, so the chat stays
+   * scoped to the whole repository instead of switching to "this file".
+   */
+  const filePath = searchParams?.get("file") || topLevelReadme(repoData?.files);
   const pathParts = pathname?.split("/") || [];
   const username = pathParts[1] || '';
   const repo = pathParts[2] || '';

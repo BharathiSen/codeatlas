@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { usePathname, useSearchParams } from "next/navigation"
 import { ChevronDown, Github, LogOut } from "lucide-react"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import {
@@ -30,9 +30,12 @@ export function SignInLink({
   narrow?: boolean
 }) {
   const pathname = usePathname()
+  // The query too: in the workspace it names the open file (?file=…&lines=…).
+  const query = useSearchParams()?.toString()
+  const returnTo = query ? `${pathname}?${query}` : pathname
   const href =
     pathname && pathname !== "/" && pathname !== "/signin"
-      ? `/signin?callbackUrl=${encodeURIComponent(pathname)}`
+      ? `/signin?callbackUrl=${encodeURIComponent(returnTo)}`
       : "/signin"
   return (
     <Link href={href} aria-label="Sign in" title="Sign in" className={buttonClass(compact)}>
