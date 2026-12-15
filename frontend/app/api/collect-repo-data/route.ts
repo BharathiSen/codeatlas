@@ -132,7 +132,8 @@ async function handlePost(req: NextRequest) {
             if (message.includes('Not Found')) {
                 return apiError(
                     ErrorCode.REPO_NOT_FOUND,
-                    `Repository ${username}/${repo} was not found. Check the owner and name.`,
+                    // GitHub answers 404, not 403, for a private repository it will not show us.
+                    `Repository ${username}/${repo} was not found on GitHub. If it is private, CodeAtlas cannot read it — only public repositories can be mapped. Otherwise, check the owner and name.`,
                     404
                 );
             }

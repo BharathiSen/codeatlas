@@ -22,7 +22,7 @@ vi.mock("next-auth", () => ({
 
 vi.mock("next-auth/providers/github", () => ({ default: () => ({ id: "github" }) }))
 
-import { getQuotaSubject, ipQuotaSubject, isAuthConfigured, userQuotaSubject } from "./auth"
+import { getQuotaSubject, ipQuotaSubject, isAuthConfigured, safeReturnPath, userQuotaSubject } from "./auth"
 
 const req = (headers: Record<string, string> = {}) =>
   new Request("https://example.com/api/gemini", { headers })
@@ -93,5 +93,21 @@ describe("isAuthConfigured", () => {
     process.env.AUTH_GITHUB_ID = "id"
     process.env.AUTH_GITHUB_SECRET = "secret"
     expect(isAuthConfigured()).toBe(true)
+  })
+})
+
+describe("safeReturnPath", () => {
+  it.each([
+    ["/chalk/chalk", "/chalk/chalk"],
+    ["/stats?range=7d", "/stats?range=7d"],
+    [undefined, "/"],
+    ["", "/"],
+    ["https://evil.example", "/"],
+    ["//evil.example", "/"],
+    ["/\\evil.example", "/"],
+    ["/signin", "/"],
+    ["/signin?callbackUrl=/x", "/"],
+  ])("%s → %s", (value, expected) => {
+    expect(safeReturnPath(value)).toBe(expected)
   })
 })

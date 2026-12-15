@@ -71,9 +71,29 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   },
 
   pages: {
-    // No custom sign-in page; GitHub's own screen is the whole flow.
+    /*
+     * A page of our own before GitHub's. GitHub skips its consent screen for an
+     * account that has authorised the app before, so a navbar button that went
+     * straight to GitHub signed people in with no visible step at all. Errors
+     * land on the same page, worded for a visitor rather than as Auth.js's code.
+     */
+    signIn: "/signin",
+    error: "/signin",
   },
 })
+
+/**
+ * Where to send someone after signing in: a path on this site, or `/`.
+ *
+ * The value arrives in a query string, so anything that is not a plain local
+ * path — `https://evil.example`, `//evil.example`, `/\\evil.example` — is
+ * refused rather than trusted: an open redirect after sign-in is a phishing aid.
+ */
+export function safeReturnPath(value: string | undefined | null): string {
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/"
+  if (value === "/signin" || value.startsWith("/signin?")) return "/"
+  return value
+}
 
 /** Quota bucket for a signed-in user. Namespaced so it cannot collide with an IP. */
 export function userQuotaSubject(userId: string): string {

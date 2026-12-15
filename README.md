@@ -232,7 +232,7 @@ Quick-prompt buttons cover the common ones. The first is context-aware: it becom
 ## Tests
 
 ```bash
-cd frontend && pnpm test                              # 174 unit tests
+cd frontend && pnpm test                              # 183 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test      # 11, needs a real Postgres
 cd backend  && python -m pytest -q                    # 65 unit tests
 cd backend  && python -m eval.run_eval                # retrieval recall@k + MRR, synthetic fixture
