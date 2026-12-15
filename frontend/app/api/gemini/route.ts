@@ -11,7 +11,7 @@ import {
   type GitIngestData,
 } from '@/lib/prompt-generator';
 import { RedisCacheManager } from '@/lib/redis-cache-manager';
-import { RateLimiter } from '@/lib/rate-limiter';
+import { quotaExhaustedRefusal, RateLimiter } from '@/lib/rate-limiter';
 import { auth, getQuotaSubject } from '@/lib/auth';
 import { persistTurn } from '@/lib/conversations';
 import { apiError, ErrorCode, isValidRepoSegment } from '@/lib/api-response';
@@ -109,8 +109,6 @@ async function handlePost(req: Request) {
     // Check rate limit before processing
     const rateLimitCheck = await RateLimiter.check(quotaSubject);
     if (!rateLimitCheck.allowed) {
-      const resetDate = new Date(rateLimitCheck.resetAt * 1000);
-
       if (rateLimitCheck.degraded) {
         logger.error('Quota store unreachable; refusing request', { prefix: 'RateLimit' });
         return apiError(
@@ -122,12 +120,8 @@ async function handlePost(req: Request) {
       }
 
       logger.warn(`Rate limit exceeded for ${quotaSubject}`, { prefix: 'RateLimit' });
-      return apiError(
-        ErrorCode.RATE_LIMITED,
-        `Daily limit of ${rateLimitCheck.limit} AI requests reached. Resets at ${resetDate.toLocaleTimeString()}.`,
-        429,
-        { rateLimited: true, rateLimit: rateLimitCheck }
-      );
+      const refusal = quotaExhaustedRefusal(rateLimitCheck, quotaSubject);
+      return apiError(ErrorCode.RATE_LIMITED, refusal.message, 429, refusal.details);
     }
 
     const { username, repo, query, filePath, fetchOnlyCurrentFile = false, history = [], stream = false, conversationId } = await req.json();

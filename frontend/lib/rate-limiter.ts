@@ -189,3 +189,20 @@ export class RateLimiter {
     }
   }
 }
+
+/**
+ * The refusal sent when a caller has used their daily budget.
+ *
+ * Deliberately has no clock time: this runs on the server, whose time zone is
+ * UTC on Vercel, so "Resets at 2:37 PM" was wrong for nearly every visitor.
+ * The client formats `resetAt` in the visitor's own zone; this sentence is
+ * correct for any other caller as it stands.
+ */
+export function quotaExhaustedRefusal(rateLimit: RateLimitInfo, subject: string) {
+  const signedIn = subject.startsWith('user:');
+  const hours = Math.max(1, Math.ceil((rateLimit.resetAt * 1000 - Date.now()) / 3_600_000));
+  const message =
+    `Daily limit of ${rateLimit.limit} AI requests reached. It resets in about ${hours} hour${hours === 1 ? '' : 's'}.` +
+    (signedIn ? '' : ' Sign in with GitHub for a larger daily limit.');
+  return { message, details: { rateLimited: true, signedIn, rateLimit } };
+}

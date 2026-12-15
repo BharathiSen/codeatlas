@@ -6,6 +6,8 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Markdown } from "@/components/markdown"
 import { cn } from "@/lib/utils"
 import { INSIGHT_ORDER, INSIGHTS, type InsightKind } from "@/lib/insights"
+import { describeRefusal, signInWouldHelp } from "@/lib/quota-message"
+import { SignInLink } from "@/components/site/account-menu"
 
 interface InsightsPanelProps {
   username: string
@@ -15,6 +17,12 @@ interface InsightsPanelProps {
 interface InsightState {
   markdown?: string
   error?: string
+  /**
+   * What the visitor can do about the error. Retrying a daily-limit refusal
+   * fails again until the reset, so that case offers sign-in (anonymous) or
+   * nothing (signed in) instead of "Try again".
+   */
+  remedy?: "retry" | "sign-in" | "none"
   loading: boolean
   cached?: boolean
   /** True when the repository did not fit the token budget and was cut. */
@@ -48,7 +56,19 @@ export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
         const payload = await response.json()
 
         if (!response.ok || !payload.success) {
-          throw new Error(payload.error || "Failed to generate analysis")
+          if (payload.details?.rateLimit) {
+            window.dispatchEvent(new CustomEvent("aiRateLimitUpdate", { detail: payload.details.rateLimit }))
+          }
+          setResults((prev) => ({
+            ...prev,
+            [kind]: {
+              loading: false,
+              error: describeRefusal(payload),
+              remedy:
+                payload.code === "rate_limited" ? (signInWouldHelp(payload) ? "sign-in" : "none") : "retry",
+            },
+          }))
+          return
         }
 
         setResults((prev) => ({
@@ -66,12 +86,14 @@ export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
             new CustomEvent("aiRateLimitUpdate", { detail: payload.rateLimit })
           )
         }
-      } catch (error) {
+      } catch {
         setResults((prev) => ({
           ...prev,
           [kind]: {
             loading: false,
-            error: error instanceof Error ? error.message : "Failed to generate analysis",
+            // A network failure; the server never answered.
+            error: "Couldn't reach CodeAtlas. Check your connection and try again.",
+            remedy: "retry",
           },
         }))
       }
@@ -126,13 +148,20 @@ export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
           {!current.loading && current.error && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/[0.06] p-4">
               <p className="m-0 text-sm text-foreground">{current.error}</p>
-              <button
-                type="button"
-                onClick={() => run(active)}
-                className="mt-3 rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-              >
-                Try again
-              </button>
+              {current.remedy === "retry" && (
+                <button
+                  type="button"
+                  onClick={() => run(active)}
+                  className="mt-3 rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  Try again
+                </button>
+              )}
+              {current.remedy === "sign-in" && (
+                <div className="mt-3 inline-flex">
+                  <SignInLink />
+                </div>
+              )}
             </div>
           )}
 

@@ -2,7 +2,9 @@
 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Suspense, useState } from "react"
-import { FolderTree, MessageSquare, Sparkles } from "lucide-react"
+import Link from "next/link"
+import { useSearchParams } from "next/navigation"
+import { FolderTree, Home, MessageSquare, Sparkles } from "lucide-react"
 import FileExplorer from "@/components/file-explorer"
 import AiAssistant from "@/components/ai-assistant"
 import FileViewer from "@/components/file-viewer"
@@ -15,6 +17,12 @@ interface RepoLayoutProps {
     repoData: any
     username: string
     repo: string
+    /**
+     * Sign-in or account menu, rendered by the server page and shown in the chat
+     * header: the workspace has no site navbar, so without it a visitor who ran
+     * out of requests had to leave the repository to sign in.
+     */
+    accountControl?: React.ReactNode
 }
 
 type CentreMode = "files" | "insights"
@@ -38,10 +46,18 @@ function ViewerSkeleton() {
     )
 }
 
-export default function RepoLayout({ repoData, username, repo }: RepoLayoutProps) {
+export default function RepoLayout({ repoData, username, repo, accountControl }: RepoLayoutProps) {
+    const searchParams = useSearchParams()
     const [isLeftCollapsed, setIsLeftCollapsed] = useState(false)
     const [centreMode, setCentreMode] = useState<CentreMode>("files")
-    const [mobilePane, setMobilePane] = useState<MobilePane>("centre")
+    /*
+     * On a phone only one pane shows, and the viewer with no file open is an
+     * empty screen. Open on the chat — the product — unless the link names a
+     * file (a shared citation), which the viewer should show straight away.
+     */
+    const [mobilePane, setMobilePane] = useState<MobilePane>(
+        searchParams?.get("file") ? "centre" : "assistant"
+    )
 
     const explorer = (
         <Suspense fallback={<ViewerSkeleton />}>
@@ -83,7 +99,7 @@ export default function RepoLayout({ repoData, username, repo }: RepoLayoutProps
         </div>
     )
 
-    const assistant = <AiAssistant username={username} repo={repo} />
+    const assistant = <AiAssistant username={username} repo={repo} accountControl={accountControl} />
 
     return (
         <div className="h-screen overflow-hidden bg-background font-sans text-foreground">
@@ -128,6 +144,21 @@ export default function RepoLayout({ repoData, username, repo }: RepoLayoutProps
              * would remove half the product.
              */}
             <div className="flex h-full flex-col lg:hidden">
+                {/* Which repository this is, and the way home — the explorer header that says so is a pane away. */}
+                <header className="flex flex-none items-center gap-2 border-b border-border px-4 py-2.5 font-mono text-sm">
+                    <Link
+                        href="/"
+                        aria-label="Back to CodeAtlas home"
+                        className="flex-none text-muted-foreground transition-colors hover:text-primary"
+                    >
+                        <Home className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
+                    <span className="truncate">
+                        <span className="text-primary">{username}</span>
+                        <span className="text-faint"> / </span>
+                        <span className="text-foreground">{repo}</span>
+                    </span>
+                </header>
                 <div className="min-h-0 flex-1 overflow-hidden">
                     {mobilePane === "explorer" && explorer}
                     {mobilePane === "centre" && centre}

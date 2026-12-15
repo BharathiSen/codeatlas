@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 // `vi.mock` is hoisted above imports, so the fake below is in place before
 // rate-limiter pulls in ioredis.
-import { getClientIP, RateLimiter } from "./rate-limiter"
+import { getClientIP, quotaExhaustedRefusal, RateLimiter } from "./rate-limiter"
 
 /**
  * In-memory stand-in for the bits of ioredis the limiter uses. `failing` makes
@@ -135,5 +135,24 @@ describe("RateLimiter — tiered limits", () => {
     for (let i = 0; i < limit; i++) await RateLimiter.increment("user:99")
 
     expect((await RateLimiter.check("user:99")).allowed).toBe(false)
+  })
+})
+
+describe("quotaExhaustedRefusal", () => {
+  const resetAt = Math.floor(Date.now() / 1000) + 5 * 3600 - 60
+  const info = { allowed: false, remaining: 0, limit: 20, resetAt }
+
+  it("names no clock time, and points an anonymous caller at sign-in", () => {
+    const { message, details } = quotaExhaustedRefusal(info, "ip:1.2.3.4")
+    expect(message).toBe(
+      "Daily limit of 20 AI requests reached. It resets in about 5 hours. Sign in with GitHub for a larger daily limit."
+    )
+    expect(details).toMatchObject({ rateLimited: true, signedIn: false, rateLimit: info })
+  })
+
+  it("does not suggest signing in to someone who already has", () => {
+    const { message, details } = quotaExhaustedRefusal({ ...info, limit: 100 }, "user:42")
+    expect(message).not.toMatch(/Sign in/)
+    expect(details.signedIn).toBe(true)
   })
 })

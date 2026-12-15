@@ -6,6 +6,7 @@ import { ThemeProvider } from "@/components/theme-provider"
 import { Analytics } from "@vercel/analytics/react"
 import { SpeedInsights } from "@vercel/speed-insights/next"
 import Script from "next/script"
+import { siteUrl } from "@/lib/site-url"
 
 /*
  * Fonts are served from this repository, not fetched from Google at build time.
@@ -54,19 +55,6 @@ const jetbrainsMono = localFont({
     { path: "./fonts/JetBrainsMono-600.woff2", weight: "600", style: "normal" },
   ],
 })
-
-/*
- * Link previews (LinkedIn, Slack, X) need absolute URLs for og:image, so the
- * metadata needs this deployment's origin. A missing or malformed value must not
- * take every page down with an `Invalid URL` at module load.
- */
-function siteUrl(): URL {
-  try {
-    return new URL(process.env.NEXT_PUBLIC_APP_URL ?? "")
-  } catch {
-    return new URL("http://localhost:3001")
-  }
-}
 
 /*
  * Vercel's analytics scripts are served by Vercel's edge at /_vercel/*. On any

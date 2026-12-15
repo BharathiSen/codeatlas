@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 import { logger } from '@/lib/logger';
 import { RedisCacheManager } from '@/lib/redis-cache-manager';
 import { describeGenerationFailure, generateWithFallback } from '@/lib/gemini';
-import { RateLimiter } from '@/lib/rate-limiter';
+import { quotaExhaustedRefusal, RateLimiter } from '@/lib/rate-limiter';
 import { getQuotaSubject } from '@/lib/auth';
 import { apiError, apiSuccess, ErrorCode, isValidRepoSegment } from '@/lib/api-response';
 import {
@@ -69,13 +69,8 @@ async function handlePost(req: NextRequest) {
           { rateLimit: rateLimitCheck }
         );
       }
-      const resetDate = new Date(rateLimitCheck.resetAt * 1000);
-      return apiError(
-        ErrorCode.RATE_LIMITED,
-        `Daily limit of ${rateLimitCheck.limit} AI requests reached. Resets at ${resetDate.toLocaleTimeString()}.`,
-        429,
-        { rateLimit: rateLimitCheck }
-      );
+      const refusal = quotaExhaustedRefusal(rateLimitCheck, quotaSubject);
+      return apiError(ErrorCode.RATE_LIMITED, refusal.message, 429, refusal.details);
     }
 
     const { username, repo, kind, force_refresh = false } = await req.json();

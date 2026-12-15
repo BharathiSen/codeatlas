@@ -181,7 +181,7 @@ visible in the code.
 
   health: {
     id: "health",
-    label: "Insights",
+    label: "Health",
     blurb: "Structure, conventions and risks worth knowing before you change anything.",
     instruction: `
 Produce a REPOSITORY INSIGHTS report.

@@ -21,16 +21,23 @@ const buttonClass = (compact: boolean) =>
   )
 
 /** Opens the sign-in page, which returns the visitor to the page they were on. */
-export function SignInLink({ compact = false }: { compact?: boolean }) {
+export function SignInLink({
+  compact = false,
+  narrow = false,
+}: {
+  compact?: boolean
+  /** Icon only from `lg` to `xl`, where the workspace chat pane is narrowest. */
+  narrow?: boolean
+}) {
   const pathname = usePathname()
   const href =
     pathname && pathname !== "/" && pathname !== "/signin"
       ? `/signin?callbackUrl=${encodeURIComponent(pathname)}`
       : "/signin"
   return (
-    <Link href={href} className={buttonClass(compact)}>
+    <Link href={href} aria-label="Sign in" title="Sign in" className={buttonClass(compact)}>
       <Github className="h-3.5 w-3.5" aria-hidden="true" />
-      <span className="whitespace-nowrap">Sign in</span>
+      <span className={cn("whitespace-nowrap", narrow && "lg:hidden xl:inline")}>Sign in</span>
     </Link>
   )
 }
@@ -41,6 +48,8 @@ interface AccountMenuProps {
   /** Server action; passed in because this is a client component. */
   signOutAction: () => Promise<void>
   compact?: boolean
+  /** Avatar only on the trigger; the name still shows inside the menu. */
+  hideName?: boolean
 }
 
 function UserAvatar({ name, image }: Pick<AccountMenuProps, "name" | "image">) {
@@ -57,7 +66,7 @@ function UserAvatar({ name, image }: Pick<AccountMenuProps, "name" | "image">) {
  * showed the name, so tapping your own name signed you out; it is now a
  * deliberate menu item.
  */
-export function AccountMenu({ name, image, signOutAction, compact = false }: AccountMenuProps) {
+export function AccountMenu({ name, image, signOutAction, compact = false, hideName = false }: AccountMenuProps) {
   if (compact) {
     // The mobile sheet has room to show both, and a menu inside a sheet is fiddly to tap.
     return (
@@ -80,7 +89,7 @@ export function AccountMenu({ name, image, signOutAction, compact = false }: Acc
     <DropdownMenu>
       <DropdownMenuTrigger className={buttonClass(false)} aria-label={`Account: ${name}`}>
         <UserAvatar name={name} image={image} />
-        <span className="max-w-[12ch] truncate">{name}</span>
+        {!hideName && <span className="max-w-[12ch] truncate">{name}</span>}
         <ChevronDown className="h-3 w-3" aria-hidden="true" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">

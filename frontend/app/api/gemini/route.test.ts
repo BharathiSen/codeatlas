@@ -30,7 +30,8 @@ vi.mock("@/lib/auth", () => ({
   getQuotaSubject: async () => "ip:test-ip",
 }))
 
-vi.mock("@/lib/rate-limiter", () => ({
+vi.mock("@/lib/rate-limiter", async (importOriginal) => ({
+  quotaExhaustedRefusal: (await importOriginal<typeof import("@/lib/rate-limiter")>()).quotaExhaustedRefusal,
   RateLimiter: {
     check: vi.fn(async () => rateLimit),
     increment: vi.fn(async () => rateLimit),

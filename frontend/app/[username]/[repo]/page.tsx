@@ -1,5 +1,6 @@
 import RepoLayout from "@/components/repo-layout"
 import { StatusPage } from "@/components/site/status-page"
+import { AuthControl } from "@/components/site/auth-control"
 import { fetchRepoData, RepoNotFoundError } from "@/lib/github"
 import { logger } from "@/lib/logger"
 import { Metadata } from "next"
@@ -51,6 +52,13 @@ export default async function RepoPage({ params }: RepoPageProps) {
 
   if (!repoData) notFound()
 
-  return <RepoLayout repoData={repoData} username={username} repo={repo} />
+  return (
+    <RepoLayout
+      repoData={repoData}
+      username={username}
+      repo={repo}
+      accountControl={<AuthControl inWorkspace />}
+    />
+  )
 }
 

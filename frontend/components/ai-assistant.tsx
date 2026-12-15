@@ -21,6 +21,7 @@ import Image from "next/image"
 
 import { AIRateLimit } from "@/components/ui/ai-rate-limit"
 import { useGithubStars } from "@/hooks/useGithubStars"
+import { clockTime, describeRefusal } from "@/lib/quota-message"
 import { Avatar } from "@/components/ui/avatar"
 
 // Point these at your own CodeAtlas fork to show its star count in the assistant header.
@@ -41,12 +42,11 @@ const FOLLOW_THRESHOLD_PX = 80
 
 const storageKey = (username: string, repo: string) => `codeatlas:chat:${username}/${repo}`
 
-const clockTime = (date: Date = new Date()) =>
-  date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-
 interface AiAssistantProps {
   username: string
   repo: string
+  /** Sign-in or account menu from the server page; see RepoLayout. */
+  accountControl?: React.ReactNode
 }
 
 interface Grounding {
@@ -79,30 +79,6 @@ function describeGrounding({ used, chunks, reason, cached }: Grounding): string 
   return cached ? `${source} · cached answer` : source
 }
 
-/**
- * What to tell the visitor when the server refused a question. The server's
- * daily-limit message carries its own clock time, which is the server's time
- * zone, so the reset time is formatted here from `resetAt` instead.
- */
-function describeRefusal(body: {
-  code?: string
-  error?: string
-  details?: { rateLimit?: { limit?: number; resetAt?: number } }
-}): string {
-  const rateLimit = body.details?.rateLimit
-  if (body.code === "rate_limited" && rateLimit?.resetAt) {
-    const all = rateLimit.limit ? `all ${rateLimit.limit}` : "all your"
-    const reset = new Date(rateLimit.resetAt * 1000)
-    // The window is a rolling day, so the reset is often tomorrow at an earlier clock time.
-    const day = reset.toDateString() === new Date().toDateString() ? "" : " tomorrow"
-    return `You've used ${all} questions for today. The limit resets at ${clockTime(reset)}${day}.`
-  }
-  if (body.code === "quota_unavailable") {
-    return "Questions are paused for a moment because the quota service can't be reached. Please try again shortly."
-  }
-  return body.error || "The answer could not be generated. Please try again."
-}
-
 interface QuickPromptButtonProps {
   icon: React.ReactNode
   label: string
@@ -121,7 +97,7 @@ const QuickPromptButton = ({ icon, label, onClick }: QuickPromptButtonProps) => 
   </Button>
 )
 
-export default function AiAssistant({ username, repo }: AiAssistantProps) {
+export default function AiAssistant({ username, repo, accountControl }: AiAssistantProps) {
   const searchParams = useSearchParams()
   const filePath = searchParams?.get("file") || null
 
@@ -422,14 +398,15 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
   return (
     <div className="flex flex-col h-full min-h-0 bg-background border-l border-border">
       {/* Header */}
-      <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-background/50 backdrop-blur-sm z-10">
-        <div className="flex items-center gap-3">
+      {/* From lg to xl the chat pane is only ~300px wide, so the status line folds away there and spacing tightens. */}
+      <div className="px-4 xl:px-6 py-4 border-b border-border flex items-center justify-between gap-2 bg-background/50 backdrop-blur-sm z-10">
+        <div className="flex min-w-0 items-center gap-3">
           <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-primary/15 via-primary/10 to-accent-3/15 flex items-center justify-center border border-primary/25 overflow-hidden">
             <Image src="/logo.svg" alt="CodeAtlas" width={20} height={20} className="w-5 h-5" />
           </div>
           <div>
             <h2 className="font-mono text-[11px] uppercase tracking-[0.16em] text-foreground">CodeAtlas</h2>
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="flex lg:hidden xl:flex items-center gap-2 text-xs text-muted-foreground">
               <span className="flex items-center gap-1">
                 <span className="relative flex h-2 w-2">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span>
@@ -454,7 +431,7 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-none items-center gap-2 xl:gap-3">
           <AIRateLimit />
           <ConversationMenu
             username={username}
@@ -463,6 +440,7 @@ export default function AiAssistant({ username, repo }: AiAssistantProps) {
             onSelect={handleSelectConversation}
             onNew={handleNewConversation}
           />
+          {accountControl}
         </div>
       </div>
 

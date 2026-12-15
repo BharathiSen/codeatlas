@@ -25,7 +25,14 @@ import { auth, signOut } from "@/lib/auth"
  * where it actually matters — an unconfigured deployment answers 404 there rather
  * than 500.
  */
-export async function AuthControl({ compact = false }: { compact?: boolean }) {
+export async function AuthControl({
+  compact = false,
+  inWorkspace = false,
+}: {
+  compact?: boolean
+  /** The repository workspace's chat header, where there is room for the avatar but not the name. */
+  inWorkspace?: boolean
+}) {
   const session = await auth()
 
   if (session?.user) {
@@ -34,6 +41,7 @@ export async function AuthControl({ compact = false }: { compact?: boolean }) {
         name={session.user.name ?? "Signed in"}
         image={session.user.image}
         compact={compact}
+        hideName={inWorkspace}
         signOutAction={async () => {
           "use server"
           await signOut({ redirectTo: "/" })
@@ -43,5 +51,5 @@ export async function AuthControl({ compact = false }: { compact?: boolean }) {
   }
 
   // A link to the sign-in page rather than a direct GitHub redirect (see lib/auth.ts `pages`).
-  return <SignInLink compact={compact} />
+  return <SignInLink compact={compact} narrow={inWorkspace} />
 }
