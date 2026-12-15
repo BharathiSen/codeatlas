@@ -90,13 +90,16 @@ jobs:
           if wake "$WEB_URL/"; then pass "Web app serves"; else fail "Web app did not answer 200 within 3 minutes"; fi
 
           # 2. The GitHub token is alive. An expired token made every repository
-          #    page a 404 (D-50); this is the cheapest call that uses it.
+          #    page a 404 (D-50). The owner's profile page is the cheapest call
+          #    that uses it: rendered on the server, it answers 404 for a missing
+          #    user and "Couldn't load <owner> right now" when GitHub refuses.
           owner="${PROBE_REPO%%/*}"
-          body=$(curl -s --max-time 60 "$WEB_URL/api/github-user?username=$owner")
-          if [ "$(echo "$body" | jq -r '.success' 2>/dev/null)" = "true" ]; then
+          page=$(curl -s --max-time 60 -w '\n%{http_code}' "$WEB_URL/$owner")
+          code=$(echo "$page" | tail -n 1)
+          if [ "$code" = "200" ] && ! echo "$page" | grep -q "load $owner right now"; then
             pass "GitHub token works"
           else
-            fail "GitHub lookup failed — check GITHUB_TOKEN on Vercel: $(echo "$body" | head -c 200)"
+            fail "GitHub lookup failed (HTTP $code) — check GITHUB_TOKEN on Vercel"
           fi
 
           # 3. The backend serves.

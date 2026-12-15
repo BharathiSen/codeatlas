@@ -309,7 +309,7 @@ export default function FileViewer({ repoData }: FileViewerProps) {
         )
       case 'markdown':
         return (
-          <div className="p-8 prose dark:prose-invert max-w-none bg-card rounded-lg">
+          <div className="p-8 prose dark:prose-invert max-w-none bg-card rounded-lg break-words [&_table]:block [&_table]:overflow-x-auto">
             {fileContent ? (
               <div className="markdown-content">
                 <ReactMarkdown
@@ -372,7 +372,15 @@ export default function FileViewer({ repoData }: FileViewerProps) {
           {fileType === "text" ? languageForPath(filePath) : fileType}
         </span>
       </div>
-      <ScrollArea className="flex-1">
+      {/*
+        Radix wraps the content in a `display: table` box that grows to its widest
+        child, so one wide badge row or table made a whole README wider than the
+        pane and cut every line off on the right. Markdown wraps to the pane;
+        its tables scroll on their own instead.
+      */}
+      <ScrollArea
+        className={fileType === 'markdown' ? "flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block" : "flex-1"}
+      >
         {renderContent()}
       </ScrollArea>
     </div>
