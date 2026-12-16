@@ -30,6 +30,13 @@ vi.mock("ioredis", () => {
       ttls.set(key, seconds)
       return 1
     }
+    // Stands in for the one script the limiter runs: decrement, never below zero.
+    async eval(_script: string, _keys: number, key: string) {
+      if (failing) throw new Error("redis down")
+      const count = store.get(key) ?? 0
+      if (count > 0) store.set(key, count - 1)
+      return Math.max(0, count - 1)
+    }
     async ttl(key: string) {
       if (failing) throw new Error("redis down")
       return ttls.get(key) ?? -1
@@ -72,16 +79,16 @@ describe("RateLimiter", () => {
     expect(info.remaining).toBe(info.limit)
   })
 
-  it("consumes quota on increment", async () => {
-    await RateLimiter.increment("ip:b")
+  it("consumes quota on reserve", async () => {
+    await RateLimiter.reserve("ip:b")
     const info = await RateLimiter.check("ip:b")
 
     expect(info.remaining).toBe(info.limit - 1)
   })
 
-  it("counts concurrent increments without losing any", async () => {
+  it("counts concurrent reservations without losing any", async () => {
     // The old read-modify-write lost increments here; INCR must not.
-    await Promise.all(Array.from({ length: 10 }, () => RateLimiter.increment("ip:c")))
+    await Promise.all(Array.from({ length: 10 }, () => RateLimiter.reserve("ip:c")))
     const info = await RateLimiter.check("ip:c")
 
     expect(info.remaining).toBe(info.limit - 10)
@@ -89,7 +96,7 @@ describe("RateLimiter", () => {
 
   it("refuses once the limit is reached", async () => {
     const limit = (await RateLimiter.check("ip:d")).limit
-    for (let i = 0; i < limit; i++) await RateLimiter.increment("ip:d")
+    for (let i = 0; i < limit; i++) await RateLimiter.reserve("ip:d")
 
     const info = await RateLimiter.check("ip:d")
     expect(info.allowed).toBe(false)
@@ -98,9 +105,40 @@ describe("RateLimiter", () => {
 
   it("keeps remaining at zero rather than going negative", async () => {
     const limit = (await RateLimiter.check("ip:e")).limit
-    for (let i = 0; i < limit + 5; i++) await RateLimiter.increment("ip:e")
+    for (let i = 0; i < limit + 5; i++) await RateLimiter.reserve("ip:e")
 
     expect((await RateLimiter.check("ip:e")).remaining).toBe(0)
+  })
+
+  it("admits only the limit when more requests than that arrive at once", async () => {
+    const limit = (await RateLimiter.check("ip:race")).limit
+    const results = await Promise.all(
+      Array.from({ length: limit + 30 }, () => RateLimiter.reserve("ip:race"))
+    )
+
+    expect(results.filter((r) => r.allowed)).toHaveLength(limit)
+    // The refused ones gave their slot back, so the count is exactly the limit.
+    expect(store.get("ratelimit:v2:ip:race")).toBe(limit)
+  })
+
+  it("gives the slot back on refund, and never goes below zero", async () => {
+    await RateLimiter.reserve("ip:refund")
+    await RateLimiter.refund("ip:refund")
+    await RateLimiter.refund("ip:refund")
+
+    expect(store.get("ratelimit:v2:ip:refund")).toBe(0)
+  })
+
+  it("does not throw when a refund cannot reach Redis", async () => {
+    failing = true
+    await expect(RateLimiter.refund("ip:x")).resolves.toBeUndefined()
+  })
+
+  it("counts repository mapping separately from AI answers", async () => {
+    const mapped = await RateLimiter.reserve("ip:m", "map")
+
+    expect(mapped.limit).not.toBe((await RateLimiter.check("ip:m")).limit)
+    expect((await RateLimiter.check("ip:m")).remaining).toBe((await RateLimiter.check("ip:m")).limit)
   })
 
   it("fails closed and flags degradation when Redis is unreachable", async () => {
@@ -123,7 +161,7 @@ describe("RateLimiter — tiered limits", () => {
   it("keeps a user bucket separate from an address bucket", async () => {
     // Signing in must not inherit — or be charged for — the shared anonymous
     // bucket the same browser was using a moment earlier.
-    await RateLimiter.increment("ip:1.2.3.4")
+    await RateLimiter.reserve("ip:1.2.3.4")
 
     expect((await RateLimiter.check("user:4242")).remaining).toBe(
       (await RateLimiter.check("user:4242")).limit
@@ -132,7 +170,7 @@ describe("RateLimiter — tiered limits", () => {
 
   it("enforces the user limit rather than the anonymous one", async () => {
     const limit = (await RateLimiter.check("user:99")).limit
-    for (let i = 0; i < limit; i++) await RateLimiter.increment("user:99")
+    for (let i = 0; i < limit; i++) await RateLimiter.reserve("user:99")
 
     expect((await RateLimiter.check("user:99")).allowed).toBe(false)
   })

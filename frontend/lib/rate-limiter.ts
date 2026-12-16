@@ -14,6 +14,26 @@ const USER_DAILY_LIMIT = Number(process.env.AI_USER_DAILY_LIMIT ?? 100);
 const WINDOW_SECONDS = 24 * 60 * 60; // 24 hours in seconds
 
 /**
+ * What a slot is being spent on. Mapping a repository costs no model answer but
+ * does cost backend time and embedding quota, so it has its own, hourly budget.
+ */
+export type Budget = 'ai' | 'map';
+
+const BUDGETS: Record<Budget, { prefix: string; anonymous: number; user: number; windowSeconds: number }> = {
+  ai: { prefix: 'ratelimit:v2:', anonymous: DAILY_LIMIT, user: USER_DAILY_LIMIT, windowSeconds: WINDOW_SECONDS },
+  map: {
+    prefix: 'ratelimit:map:v1:',
+    anonymous: Number(process.env.REPO_MAP_HOURLY_LIMIT ?? 15),
+    user: Number(process.env.REPO_MAP_USER_HOURLY_LIMIT ?? 40),
+    windowSeconds: 60 * 60,
+  },
+};
+
+/** Give one slot back without going below zero, or recreating a window that has expired. */
+const REFUND_SCRIPT =
+  "if tonumber(redis.call('get', KEYS[1]) or '0') > 0 then return redis.call('decr', KEYS[1]) end return 0";
+
+/**
  * What to do when Redis is unreachable.
  *
  * Default is **fail closed**: a quota we cannot read is a quota we cannot
@@ -110,33 +130,33 @@ export class RateLimiter {
    * scheme stored JSON and required a read-modify-write, which lost increments
    * under concurrent requests from the same IP.
    */
-  private static getKey(subject: string): string {
-    return `ratelimit:v2:${subject}`;
+  private static getKey(subject: string, budget: Budget): string {
+    return `${BUDGETS[budget].prefix}${subject}`;
   }
 
   /** A signed-in subject is namespaced `user:`; everything else is anonymous. */
-  private static limitFor(subject: string): number {
-    return subject.startsWith('user:') ? USER_DAILY_LIMIT : DAILY_LIMIT;
+  private static limitFor(subject: string, budget: Budget): number {
+    return subject.startsWith('user:') ? BUDGETS[budget].user : BUDGETS[budget].anonymous;
   }
 
   /** Shape returned when Redis is unavailable, per the configured posture. */
-  private static degraded(subject = ''): RateLimitInfo {
-    const limit = this.limitFor(subject);
+  private static degraded(subject: string, budget: Budget): RateLimitInfo {
+    const limit = this.limitFor(subject, budget);
     return {
       allowed: FAIL_OPEN,
       remaining: FAIL_OPEN ? limit : 0,
       limit,
-      resetAt: Math.floor(Date.now() / 1000) + WINDOW_SECONDS,
+      resetAt: Math.floor(Date.now() / 1000) + BUDGETS[budget].windowSeconds,
       degraded: true,
     };
   }
 
-  /** Read the caller's quota without consuming any of it. */
+  /** Read the caller's AI quota without consuming any of it. */
   static async check(subject: string): Promise<RateLimitInfo> {
-    const limit = this.limitFor(subject);
+    const limit = this.limitFor(subject, 'ai');
     try {
       const client = await this.getClient();
-      const key = this.getKey(subject);
+      const key = this.getKey(subject, 'ai');
 
       const [rawCount, ttl] = await Promise.all([client.get(key), client.ttl(key)]);
       const count = rawCount ? Number(rawCount) : 0;
@@ -150,32 +170,40 @@ export class RateLimiter {
       };
     } catch (error) {
       logger.error(`Rate limit check error: ${error}`, { prefix: 'RateLimit' });
-      return this.degraded(subject);
+      return this.degraded(subject, 'ai');
     }
   }
 
   /**
-   * Consume one request from the caller's quota.
+   * Take one slot from the caller's quota, *before* doing the work it pays for.
    *
-   * INCR is atomic, so concurrent requests from one subject cannot both read the
-   * same count and overwrite each other. The window TTL is attached only on the first
-   * increment, which makes the window fixed rather than sliding.
+   * The increment is the check: INCR is atomic, so of any number of requests
+   * arriving together exactly `limit` see a count within it. Checking first and
+   * counting afterwards would let all of them through. A refused request gives
+   * its slot back; a caller whose work then fails should call `refund()`.
+   *
+   * The window TTL is attached only on the first increment, which makes the
+   * window fixed rather than sliding.
    */
-  static async increment(subject: string): Promise<RateLimitInfo> {
-    const limit = this.limitFor(subject);
+  static async reserve(subject: string, budget: Budget = 'ai'): Promise<RateLimitInfo> {
+    const limit = this.limitFor(subject, budget);
+    const { windowSeconds } = BUDGETS[budget];
     try {
       const client = await this.getClient();
-      const key = this.getKey(subject);
+      const key = this.getKey(subject, budget);
 
       const count = await client.incr(key);
       if (count === 1) {
-        await client.expire(key, WINDOW_SECONDS);
+        await client.expire(key, windowSeconds);
+      }
+      if (count > limit) {
+        await this.refund(subject, budget);
       }
 
       const ttl = await client.ttl(key);
-      const secondsLeft = ttl > 0 ? ttl : WINDOW_SECONDS;
+      const secondsLeft = ttl > 0 ? ttl : windowSeconds;
 
-      logger.info(`Rate limit for ${subject}: ${count}/${limit} used`, { prefix: 'RateLimit' });
+      logger.info(`Rate limit (${budget}) for ${subject}: ${Math.min(count, limit)}/${limit} used`, { prefix: 'RateLimit' });
 
       return {
         allowed: count <= limit,
@@ -184,8 +212,18 @@ export class RateLimiter {
         resetAt: Math.floor(Date.now() / 1000) + secondsLeft,
       };
     } catch (error) {
-      logger.error(`Rate limit increment error: ${error}`, { prefix: 'RateLimit' });
-      return this.degraded(subject);
+      logger.error(`Rate limit reservation error: ${error}`, { prefix: 'RateLimit' });
+      return this.degraded(subject, budget);
+    }
+  }
+
+  /** Return a reserved slot. Never throws: a lost refund costs one request, not the response. */
+  static async refund(subject: string, budget: Budget = 'ai'): Promise<void> {
+    try {
+      const client = await this.getClient();
+      await client.eval(REFUND_SCRIPT, 1, this.getKey(subject, budget));
+    } catch (error) {
+      logger.error(`Rate limit refund error: ${error}`, { prefix: 'RateLimit' });
     }
   }
 }

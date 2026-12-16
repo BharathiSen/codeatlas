@@ -11,7 +11,8 @@ import {
   type GitIngestData,
 } from '@/lib/prompt-generator';
 import { RedisCacheManager } from '@/lib/redis-cache-manager';
-import { quotaExhaustedRefusal, RateLimiter } from '@/lib/rate-limiter';
+import { quotaExhaustedRefusal, RateLimiter, type RateLimitInfo } from '@/lib/rate-limiter';
+import { internalCallHeaders } from '@/lib/internal-call';
 import { auth, getQuotaSubject } from '@/lib/auth';
 import { persistTurn } from '@/lib/conversations';
 import { apiError, ErrorCode, isValidRepoSegment } from '@/lib/api-response';
@@ -96,6 +97,22 @@ function ndjson(events: Array<Record<string, unknown>>): Response {
   return ndjsonResponse(events.map((e) => `${JSON.stringify(e)}\n`).join(''));
 }
 
+function refuseForQuota(rateLimit: RateLimitInfo, subject: string) {
+  if (rateLimit.degraded) {
+    logger.error('Quota store unreachable; refusing request', { prefix: 'RateLimit' });
+    return apiError(
+      ErrorCode.QUOTA_UNAVAILABLE,
+      'The usage quota service is unavailable, so requests are paused. Please try again shortly.',
+      503,
+      { rateLimit }
+    );
+  }
+
+  logger.warn(`Rate limit exceeded for ${subject}`, { prefix: 'RateLimit' });
+  const refusal = quotaExhaustedRefusal(rateLimit, subject);
+  return apiError(ErrorCode.RATE_LIMITED, refusal.message, 429, refusal.details);
+}
+
 async function handlePost(req: Request) {
   const startedAt = Date.now();
   // Scoped per request: a module-level handle would be shared across concurrent
@@ -106,23 +123,10 @@ async function handlePost(req: Request) {
     // Signed-in users get their own budget; anonymous callers share one by address.
     const quotaSubject = await getQuotaSubject(req);
 
-    // Check rate limit before processing
+    // An early, read-only check, so a caller with nothing left is refused before
+    // any work is done. The slot itself is reserved just before generation.
     const rateLimitCheck = await RateLimiter.check(quotaSubject);
-    if (!rateLimitCheck.allowed) {
-      if (rateLimitCheck.degraded) {
-        logger.error('Quota store unreachable; refusing request', { prefix: 'RateLimit' });
-        return apiError(
-          ErrorCode.QUOTA_UNAVAILABLE,
-          'The usage quota service is unavailable, so requests are paused. Please try again shortly.',
-          503,
-          { rateLimit: rateLimitCheck }
-        );
-      }
-
-      logger.warn(`Rate limit exceeded for ${quotaSubject}`, { prefix: 'RateLimit' });
-      const refusal = quotaExhaustedRefusal(rateLimitCheck, quotaSubject);
-      return apiError(ErrorCode.RATE_LIMITED, refusal.message, 429, refusal.details);
-    }
+    if (!rateLimitCheck.allowed) return refuseForQuota(rateLimitCheck, quotaSubject);
 
     const { username, repo, query, filePath, fetchOnlyCurrentFile = false, history = [], stream = false, conversationId } = await req.json();
 
@@ -289,7 +293,7 @@ Provide a detailed, technical response that directly addresses the user's query 
           try {
             await fetch(`${process.env.NEXT_PUBLIC_APP_URL}/api/collect-repo-data`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json', ...internalCallHeaders(quotaSubject) },
               body: JSON.stringify({ username, repo })
             });
           } catch (error) {
@@ -461,6 +465,14 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
       );
     }
 
+    // Reserved before the model is called, so simultaneous requests cannot share
+    // the last slot. Given back below if no answer is produced.
+    const rateLimit = await RateLimiter.reserve(quotaSubject);
+    if (!rateLimit.allowed) {
+      clearTimeout(timeoutId);
+      return refuseForQuota(rateLimit, quotaSubject);
+    }
+
     /*
      * Streaming is opt-in via `stream: true`. Without it the JSON envelope below
      * is byte-for-byte what it always was, so existing callers are unaffected.
@@ -476,12 +488,15 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
           const send = (event: Record<string, unknown>) =>
             controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
 
+          // Outside the try: a failure after text has gone out is not refunded,
+          // or disconnecting mid-answer would make answers free.
+          let firstTokenMs: number | undefined;
+
           try {
             // Accumulated so a streamed answer populates the cache too —
             // otherwise whether a question is billed twice would depend on
             // which transport the first caller happened to use.
             let full = '';
-            let firstTokenMs: number | undefined;
 
             for await (const chunk of streamWithFallback(prompt)) {
               firstTokenMs ??= Date.now() - startedAt;
@@ -489,7 +504,6 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
               send({ type: 'chunk', text: chunk });
             }
 
-            const rateLimit = await RateLimiter.increment(quotaSubject);
             const usage = {
               estimatedPromptTokens: promptTokens,
               truncated: promptTruncated,
@@ -522,6 +536,7 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
           } catch (error) {
             const message = error instanceof Error ? error.message : 'Unknown error';
             logger.error(`Streaming failed: ${message}`, { prefix: 'Gemini' });
+            if (firstTokenMs === undefined) await RateLimiter.refund(quotaSubject);
             const { code, error: reason } = describeGenerationFailure(message);
             send({ type: 'error', code, error: reason });
           } finally {
@@ -535,10 +550,10 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
     }
 
     // Generate response using Gemini (with fallback to secondary key)
-    const response = await generateWithFallback(prompt);
-
-    // Increment rate limit counter after successful response
-    const rateLimit = await RateLimiter.increment(quotaSubject);
+    const response = await generateWithFallback(prompt).catch(async (error) => {
+      await RateLimiter.refund(quotaSubject);
+      throw error;
+    });
 
     const usage = {
       estimatedPromptTokens: promptTokens,

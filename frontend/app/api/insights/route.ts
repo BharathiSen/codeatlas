@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 import { logger } from '@/lib/logger';
 import { RedisCacheManager } from '@/lib/redis-cache-manager';
 import { describeGenerationFailure, generateWithFallback } from '@/lib/gemini';
-import { quotaExhaustedRefusal, RateLimiter } from '@/lib/rate-limiter';
+import { quotaExhaustedRefusal, RateLimiter, type RateLimitInfo } from '@/lib/rate-limiter';
 import { getQuotaSubject } from '@/lib/auth';
 import { apiError, apiSuccess, ErrorCode, isValidRepoSegment } from '@/lib/api-response';
 import {
@@ -54,24 +54,27 @@ const INSIGHT_TEMPERATURE = 0.2;
 /** Rough size of the framing text wrapped around the repository context. */
 const INSIGHT_OVERHEAD_TOKENS = 1_500;
 
+function refuseForQuota(rateLimit: RateLimitInfo, subject: string) {
+  if (rateLimit.degraded) {
+    return apiError(
+      ErrorCode.QUOTA_UNAVAILABLE,
+      'The usage quota service is unavailable, so analyses are paused. Please try again shortly.',
+      503,
+      { rateLimit }
+    );
+  }
+  const refusal = quotaExhaustedRefusal(rateLimit, subject);
+  return apiError(ErrorCode.RATE_LIMITED, refusal.message, 429, refusal.details);
+}
+
 async function handlePost(req: NextRequest) {
   try {
     // Signed-in users get their own budget; anonymous callers share one by address.
     const quotaSubject = await getQuotaSubject(req);
 
+    // Read-only; the slot itself is reserved just before generation.
     const rateLimitCheck = await RateLimiter.check(quotaSubject);
-    if (!rateLimitCheck.allowed) {
-      if (rateLimitCheck.degraded) {
-        return apiError(
-          ErrorCode.QUOTA_UNAVAILABLE,
-          'The usage quota service is unavailable, so analyses are paused. Please try again shortly.',
-          503,
-          { rateLimit: rateLimitCheck }
-        );
-      }
-      const refusal = quotaExhaustedRefusal(rateLimitCheck, quotaSubject);
-      return apiError(ErrorCode.RATE_LIMITED, refusal.message, 429, refusal.details);
-    }
+    if (!rateLimitCheck.allowed) return refuseForQuota(rateLimitCheck, quotaSubject);
 
     const { username, repo, kind, force_refresh = false } = await req.json();
 
@@ -180,14 +183,19 @@ ${instruction}`;
       { prefix: 'Insights' }
     );
 
+    const rateLimit = await RateLimiter.reserve(quotaSubject);
+    if (!rateLimit.allowed) return refuseForQuota(rateLimit, quotaSubject);
+
     const markdown = await generateWithFallback(prompt, {
       temperature: INSIGHT_TEMPERATURE,
       maxOutputTokens: INSIGHT_MAX_OUTPUT_TOKENS,
+    }).catch(async (error) => {
+      await RateLimiter.refund(quotaSubject);
+      throw error;
     });
 
     const record: CachedInsight = { markdown, truncated: budget.truncated };
     await RedisCacheManager.saveRaw(cacheKey, JSON.stringify(record));
-    const rateLimit = await RateLimiter.increment(quotaSubject);
 
     return apiSuccess(
       { kind: insightKind, markdown },

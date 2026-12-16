@@ -5,6 +5,9 @@ import { fetchRepoSize } from '@/lib/github';
 import { apiError, apiSuccess, ErrorCode, isValidRepoSegment } from '@/lib/api-response';
 import { indexRepository } from '@/lib/retrieval';
 import { withRequestId } from '@/lib/request-context';
+import { getQuotaSubject } from '@/lib/auth';
+import { RateLimiter } from '@/lib/rate-limiter';
+import { forwardedSubject } from '@/lib/internal-call';
 
 /**
  * Largest repository we will attempt to ingest, in kilobytes.
@@ -143,6 +146,27 @@ async function handlePost(req: NextRequest) {
             logger.warn(`Size preflight unavailable for ${repoUrl}: ${message}`, {
                 prefix: 'GitIngest',
             });
+        }
+
+        // Only work that reaches the ingestion service is counted: a cached
+        // repository, or one refused above, costs none of the caller's budget.
+        const subject = forwardedSubject(req) ?? (await getQuotaSubject(req));
+        const budget = await RateLimiter.reserve(subject, 'map');
+        if (!budget.allowed) {
+            if (budget.degraded) {
+                return apiError(
+                    ErrorCode.QUOTA_UNAVAILABLE,
+                    'The usage quota service is unavailable, so mapping new repositories is paused. Please try again shortly.',
+                    503
+                );
+            }
+            const minutes = Math.max(1, Math.ceil((budget.resetAt * 1000 - Date.now()) / 60_000));
+            return apiError(
+                ErrorCode.RATE_LIMITED,
+                `Limit of ${budget.limit} new repositories per hour reached. Try again in about ${minutes} minute${minutes === 1 ? '' : 's'}. Repositories that are already mapped still open.`,
+                429,
+                { resetAt: budget.resetAt }
+            );
         }
 
         logger.info(`Starting data collection for repository: ${repoUrl} using GitIngest`, { prefix: 'GitIngest' });

@@ -207,7 +207,7 @@ export const DOC_SECTIONS: DocSection[] = [
       { kind: "h3", text: "POST /api/collect-repo-data" },
       {
         kind: "p",
-        text: "Ingests a repository or serves it from cache, then starts indexing in the background. Accepts { username, repo, force_refresh? }. Returns { success, cached, data }. Refuses private (403), missing (404) and oversized (413) repositories.",
+        text: "Ingests a repository or serves it from cache, then starts indexing in the background. Accepts { username, repo, force_refresh? }. Returns { success, cached, data }. Refuses private (403), missing (404) and oversized (413) repositories, and limits how many uncached repositories one caller can map per hour (429).",
       },
       { kind: "h3", text: "POST /api/gemini" },
       {

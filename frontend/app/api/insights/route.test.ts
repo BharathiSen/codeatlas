@@ -12,7 +12,8 @@ vi.mock("@/lib/rate-limiter", async (importOriginal) => ({
   quotaExhaustedRefusal: (await importOriginal<typeof import("@/lib/rate-limiter")>()).quotaExhaustedRefusal,
   RateLimiter: {
     check: vi.fn(async () => rateLimit),
-    increment: vi.fn(async () => rateLimit),
+    reserve: vi.fn(async () => rateLimit),
+    refund: vi.fn(async () => undefined),
   },
 }))
 
@@ -52,6 +53,7 @@ beforeEach(() => {
   cache.raw = null
   cache.repo = { tree: "src/", content: "code" }
   vi.mocked(RateLimiter.check).mockResolvedValue({ ...rateLimit })
+  vi.mocked(RateLimiter.reserve).mockResolvedValue({ ...rateLimit })
 })
 
 describe("POST /api/insights — validation", () => {
@@ -95,7 +97,7 @@ describe("POST /api/insights — caching", () => {
     expect(body.cached).toBe(true)
     expect(body.data.markdown).toBe("## Cached")
     expect(generateWithFallback).not.toHaveBeenCalled()
-    expect(RateLimiter.increment).not.toHaveBeenCalled()
+    expect(RateLimiter.reserve).not.toHaveBeenCalled()
   })
 
   it("preserves the truncation flag across a cache hit", async () => {
@@ -128,6 +130,18 @@ describe("POST /api/insights — quota", () => {
   it("returns 429 when the daily limit is reached", async () => {
     vi.mocked(RateLimiter.check).mockResolvedValue({ ...rateLimit, allowed: false })
     expect((await POST(post(valid))).status).toBe(429)
+  })
+
+  it("never calls the model when another request took the last slot", async () => {
+    vi.mocked(RateLimiter.reserve).mockResolvedValue({ ...rateLimit, allowed: false })
+    expect((await POST(post(valid))).status).toBe(429)
+    expect(generateWithFallback).not.toHaveBeenCalled()
+  })
+
+  it("refunds when generation fails", async () => {
+    vi.mocked(generateWithFallback).mockRejectedValueOnce(new Error("model down"))
+    await POST(post(valid))
+    expect(RateLimiter.refund).toHaveBeenCalledOnce()
   })
 
   it("fails closed when the quota store is unreachable", async () => {

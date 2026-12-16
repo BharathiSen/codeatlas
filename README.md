@@ -7,7 +7,7 @@
   Read a whole codebase the way you'd read a map — not one file at a time.</p>
 
   <p>
-    <img alt="Next.js 15.3.6" src="https://img.shields.io/badge/Next.js-15.3.6-000?style=flat-square&logo=next.js" />
+    <img alt="Next.js 15.5.31" src="https://img.shields.io/badge/Next.js-15.5.31-000?style=flat-square&logo=next.js" />
     <img alt="React 19" src="https://img.shields.io/badge/React-19-149ECA?style=flat-square&logo=react" />
     <img alt="TypeScript 5" src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript" />
     <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-retrieval-059669?style=flat-square&logo=fastapi&logoColor=white" />
@@ -169,7 +169,7 @@ For Claude Desktop or Cursor, put the same command in the client's `mcpServers.c
 ## Tests
 
 ```bash
-cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 201 unit tests
+cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 217 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test          # 11, needs a real Postgres
 cd backend  && python -m pytest -q                        # 65 unit tests
 cd backend  && python -m eval.run_eval --real --ablate    # retrieval benchmark

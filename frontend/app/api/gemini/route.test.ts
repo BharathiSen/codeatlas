@@ -34,7 +34,8 @@ vi.mock("@/lib/rate-limiter", async (importOriginal) => ({
   quotaExhaustedRefusal: (await importOriginal<typeof import("@/lib/rate-limiter")>()).quotaExhaustedRefusal,
   RateLimiter: {
     check: vi.fn(async () => rateLimit),
-    increment: vi.fn(async () => rateLimit),
+    reserve: vi.fn(async () => rateLimit),
+    refund: vi.fn(async () => {}),
   },
 }))
 
@@ -73,7 +74,7 @@ vi.mock("@/lib/metrics", () => ({
 
 import { POST } from "./route"
 import { RedisCacheManager } from "@/lib/redis-cache-manager"
-import { generateWithFallback } from "@/lib/gemini"
+import { generateWithFallback, streamWithFallback } from "@/lib/gemini"
 import { RateLimiter } from "@/lib/rate-limiter"
 import { buildRetrievedContext, retrieve } from "@/lib/retrieval"
 import { recordAnswer } from "@/lib/metrics"
@@ -93,7 +94,7 @@ beforeEach(() => {
   rateLimit.allowed = true
   rateLimit.degraded = false
   vi.mocked(RateLimiter.check).mockResolvedValue({ ...rateLimit })
-  vi.mocked(RateLimiter.increment).mockResolvedValue({ ...rateLimit })
+  vi.mocked(RateLimiter.reserve).mockResolvedValue({ ...rateLimit })
   vi.mocked(retrieve).mockResolvedValue({ chunks: [], available: false })
   vi.mocked(RedisCacheManager.getRaw).mockResolvedValue(null)
   // Reset explicitly: `clearAllMocks` clears calls but keeps implementations, so
@@ -130,7 +131,7 @@ describe("POST /api/gemini — validation", () => {
 
   it("refuses before spending quota", async () => {
     await POST(post({ ...valid, username: "../.." }))
-    expect(RateLimiter.increment).not.toHaveBeenCalled()
+    expect(RateLimiter.reserve).not.toHaveBeenCalled()
   })
 })
 
@@ -153,9 +154,52 @@ describe("POST /api/gemini — quota", () => {
     expect((await res.json()).code).toBe("quota_unavailable")
   })
 
-  it("consumes quota only after a successful answer", async () => {
+  it("reserves quota before the model is called, and keeps it on success", async () => {
     await POST(post(valid))
-    expect(RateLimiter.increment).toHaveBeenCalledOnce()
+
+    expect(RateLimiter.reserve).toHaveBeenCalledOnce()
+    expect(vi.mocked(RateLimiter.reserve).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(generateWithFallback).mock.invocationCallOrder[0]
+    )
+    expect(RateLimiter.refund).not.toHaveBeenCalled()
+  })
+
+  it("never calls the model when another request took the last slot", async () => {
+    vi.mocked(RateLimiter.reserve).mockResolvedValue({ ...rateLimit, allowed: false })
+
+    const res = await POST(post(valid))
+
+    expect(res.status).toBe(429)
+    expect(generateWithFallback).not.toHaveBeenCalled()
+  })
+
+  it("refunds when generation fails", async () => {
+    vi.mocked(generateWithFallback).mockRejectedValueOnce(new Error("model down"))
+
+    await POST(post(valid))
+
+    expect(RateLimiter.refund).toHaveBeenCalledOnce()
+  })
+
+  it("refunds a stream that fails before any text", async () => {
+    vi.mocked(streamWithFallback).mockImplementationOnce(async function* () {
+      throw new Error("model down")
+    })
+
+    await (await POST(post({ ...valid, stream: true }))).text()
+
+    expect(RateLimiter.refund).toHaveBeenCalledOnce()
+  })
+
+  it("keeps the charge for a stream that fails after text was sent", async () => {
+    vi.mocked(streamWithFallback).mockImplementationOnce(async function* () {
+      yield "half an answer"
+      throw new Error("connection lost")
+    })
+
+    await (await POST(post({ ...valid, stream: true }))).text()
+
+    expect(RateLimiter.refund).not.toHaveBeenCalled()
   })
 })
 
@@ -357,7 +401,7 @@ describe("POST /api/gemini — answer cache", () => {
 
     await POST(post(valid))
 
-    expect(RateLimiter.increment).not.toHaveBeenCalled()
+    expect(RateLimiter.reserve).not.toHaveBeenCalled()
   })
 
   it("stores an answer it had to generate", async () => {
