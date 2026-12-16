@@ -1,6 +1,7 @@
 import NextAuth from "next-auth"
 import GitHub from "next-auth/providers/github"
 import { getClientIP } from "./rate-limiter"
+import { SESSION_MAX_AGE_SECONDS } from "./session-expiry"
 
 /**
  * GitHub sign-in.
@@ -52,7 +53,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     process.env.AUTH_TRUST_HOST === "true" ||
     Boolean(process.env.AUTH_URL),
 
-  session: { strategy: "jwt" },
+  /*
+   * An hour from sign-in. The default (30 days) meant a browser that had signed in
+   * once stayed signed in indefinitely. Pages read the session with `auth()`,
+   * which cannot rewrite the cookie, so the hour is not extended by use. When it
+   * ends, the middleware sends the visitor back to the sign-in page once.
+   */
+  session: { strategy: "jwt", maxAge: SESSION_MAX_AGE_SECONDS },
 
   callbacks: {
     async jwt({ token, profile }) {

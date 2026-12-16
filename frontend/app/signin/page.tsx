@@ -29,9 +29,9 @@ const BENEFITS = [
 export default async function SignInPage({
   searchParams,
 }: {
-  searchParams: Promise<{ callbackUrl?: string; error?: string }>
+  searchParams: Promise<{ callbackUrl?: string; error?: string; expired?: string }>
 }) {
-  const { callbackUrl, error } = await searchParams
+  const { callbackUrl, error, expired } = await searchParams
   const returnTo = safeReturnPath(callbackUrl)
 
   const session = await auth()
@@ -50,9 +50,15 @@ export default async function SignInPage({
             Sign in to CodeAtlas
           </h1>
           <p className="m-0 mb-6 text-center text-sm text-muted-foreground">
-            Use your GitHub account. There is nothing to sign up for — your first sign-in
-            creates your account.
+            Use your GitHub account — GitHub will ask which one. There is nothing to sign
+            up for: your first sign-in creates your account, and a session lasts an hour.
           </p>
+
+          {!message && expired && (
+            <p role="status" className="mb-5 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-[13px] text-foreground">
+              Your session ended — sessions last an hour. Sign in again, or carry on without an account.
+            </p>
+          )}
 
           {message && (
             <p role="alert" className="mb-5 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] text-foreground">
@@ -72,7 +78,13 @@ export default async function SignInPage({
           <form
             action={async () => {
               "use server"
-              await signIn("github", { redirectTo: returnTo })
+              /*
+               * `prompt=select_account` makes GitHub show its account picker even
+               * when the browser is already signed in to github.com, so another
+               * account can be chosen — without it GitHub signs straight back in
+               * as whoever it last saw.
+               */
+              await signIn("github", { redirectTo: returnTo }, { prompt: "select_account" })
             }}
           >
             <button

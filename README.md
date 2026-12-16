@@ -21,6 +21,11 @@
   </p>
 </div>
 
+<p align="center">
+  <img src="docs/demo.gif" alt="CodeAtlas demo: mapping expressjs/cors, asking how its origin option works, opening the cited lines, the Architecture analysis with its diagram, and the live stats page" width="100%" />
+  <br/><sub>Recorded on the live site: map a repository → ask a question → open a citation → Architecture analysis → live stats.</sub>
+</p>
+
 ---
 
 ## Why
@@ -67,7 +72,7 @@ Retrieval sends **95–98% fewer prompt tokens** than whole-repository context (
 | **Grounded assistant** | Streams answers, cites real paths, draws Mermaid diagrams; chat survives a reload |
 | **Six repository analyses** | Architecture, Modules, API surface, Dependencies, Onboarding, Health |
 | **Three-pane workspace** | Explorer / viewer / assistant; code, Markdown, notebooks and PDFs render in place |
-| **Tiered quota** | 20 AI requests/day anonymous, 100 signed in with GitHub — atomic in Redis, **fails closed** |
+| **Tiered quota** | 20 AI requests/day anonymous, 100 signed in with GitHub (one-hour sessions, account picker) — atomic in Redis, **fails closed** |
 | **Model failover** | Primary key → secondary key → fallback model, with a plain-language reason when all fail |
 | **Caching** | Repository data cached 6 h; a repeated question costs no model call and no quota |
 | **Saved conversations** | Postgres, per user, ownership enforced in-query (optional) |
@@ -164,7 +169,7 @@ For Claude Desktop or Cursor, put the same command in the client's `mcpServers.c
 ## Tests
 
 ```bash
-cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 193 unit tests
+cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 197 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test          # 11, needs a real Postgres
 cd backend  && python -m pytest -q                        # 65 unit tests
 cd backend  && python -m eval.run_eval --real --ablate    # retrieval benchmark

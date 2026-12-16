@@ -1,5 +1,7 @@
 import { AccountMenu, SignInLink } from "@/components/site/account-menu"
+import { cookies } from "next/headers"
 import { auth, signOut } from "@/lib/auth"
+import { RETURNING_COOKIE } from "@/lib/session-expiry"
 
 /**
  * Sign-in / account control.
@@ -44,6 +46,8 @@ export async function AuthControl({
         hideName={inWorkspace}
         signOutAction={async () => {
           "use server"
+          // Signing out on purpose is not an expiry: no sign-in prompt next visit.
+          ;(await cookies()).delete(RETURNING_COOKIE)
           await signOut({ redirectTo: "/" })
         }}
       />
