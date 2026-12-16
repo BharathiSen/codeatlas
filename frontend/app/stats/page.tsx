@@ -83,11 +83,13 @@ function Tile({ label, value, note }: { label: string; value: string; note?: str
 function Week({ days }: { days: DayStats[] }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-border">
-      {/* Phones: tighter cells and no Cached column, so the latency columns are not cut off. */}
-      <table className="w-full whitespace-nowrap text-left text-[13px] [&_td]:px-3 [&_th]:px-3 sm:[&_td]:px-4 sm:[&_th]:px-4">
+      {/* Phones: tighter cells, a short date and no Cached column, so the table fits the screen. */}
+      <table className="w-full whitespace-nowrap text-left text-[13px] [&_td]:px-2 [&_th]:px-2 sm:[&_td]:px-4 sm:[&_th]:px-4">
         <thead>
           <tr className="text-muted-foreground">
-            <th className="px-4 py-2 font-medium">Day (UTC)</th>
+            <th className="px-4 py-2 font-medium">
+              Day<span className="hidden sm:inline"> (UTC)</span>
+            </th>
             <th className="px-4 py-2 text-right font-medium">Answers</th>
             <th className="px-4 py-2 text-right font-medium">Grounded</th>
             <th className="hidden px-4 py-2 text-right font-medium sm:table-cell">Cached</th>
@@ -98,7 +100,10 @@ function Week({ days }: { days: DayStats[] }) {
         <tbody className="font-mono">
           {days.map((day) => (
             <tr key={day.day} className="border-t border-border text-muted-foreground">
-              <td className="px-4 py-2 text-foreground">{day.day}</td>
+              <td className="px-4 py-2 text-foreground">
+                <span className="hidden sm:inline">{day.day.slice(0, 5)}</span>
+                {day.day.slice(5)}
+              </td>
               <td className="px-4 py-2 text-right">{day.answers}</td>
               <td className="px-4 py-2 text-right">{share(day.retrievalUsed, day.answers)}</td>
               <td className="hidden px-4 py-2 text-right sm:table-cell">{share(day.cached, day.answers)}</td>

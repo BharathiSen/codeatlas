@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server"
 import {
   decideExpiry,
+  isPageLoad,
   RETURNING_COOKIE,
   RETURNING_COOKIE_MAX_AGE_SECONDS,
 } from "@/lib/session-expiry"
@@ -13,10 +14,8 @@ import {
  * have no marker and are never redirected.
  */
 export function middleware(request: NextRequest) {
-  // Link prefetches are not visits; redirecting one would spend the marker unseen.
-  if (request.headers.get("next-router-prefetch") || request.headers.get("purpose") === "prefetch") {
-    return NextResponse.next()
-  }
+  // Background fetches are not visits; redirecting one would spend the marker unseen.
+  if (!isPageLoad(request.headers)) return NextResponse.next()
 
   const { pathname, search } = request.nextUrl
   const decision = decideExpiry(
@@ -46,6 +45,10 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // Pages only: not the API, Next's assets, files with an extension, or the sign-in page itself.
-  matcher: ["/((?!api/|_next/|signin|opengraph-image|robots\\.txt|sitemap\\.xml|.*\\..*).*)"],
+  /*
+   * Pages only: not the API, Next's or Vercel's assets, the sign-in page, or a file
+   * at the root (logo.svg, robots.txt). A dot further down is a repository name —
+   * chartjs/Chart.js — and GitHub usernames cannot contain one.
+   */
+  matcher: ["/((?!api/|_next/|_vercel/|signin|opengraph-image|[^/]*\\.[^/]*$).*)"],
 }

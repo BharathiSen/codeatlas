@@ -169,7 +169,7 @@ For Claude Desktop or Cursor, put the same command in the client's `mcpServers.c
 ## Tests
 
 ```bash
-cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 197 unit tests
+cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 201 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test          # 11, needs a real Postgres
 cd backend  && python -m pytest -q                        # 65 unit tests
 cd backend  && python -m eval.run_eval --real --ablate    # retrieval benchmark
