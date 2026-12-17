@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const calls: string[] = []
 const failing = new Set<string>()
+/** Per-call stream behaviour, in order: text to yield, then optionally an error to throw. */
+const streams: Array<{ text?: string[]; error?: string }> = []
 
 vi.mock("@google/generative-ai", () => ({
   GoogleGenerativeAI: class {
@@ -9,6 +11,17 @@ vi.mock("@google/generative-ai", () => ({
     getGenerativeModel({ model }: { model: string }) {
       const id = `${this.key}/${model}`
       return {
+        generateContentStream: async () => {
+          calls.push(id)
+          const { text = [], error } = streams.shift() ?? { text: [`answer from ${id}`] }
+          return {
+            response: error ? Promise.reject(new Error(error)) : Promise.resolve({}),
+            stream: (async function* () {
+              for (const t of text) yield { text: () => t }
+              if (error) throw new Error(error)
+            })(),
+          }
+        },
         generateContent: async () => {
           calls.push(id)
           if (failing.has(id)) throw new Error("[503 ] This model is currently experiencing high demand.")
@@ -27,11 +40,25 @@ vi.hoisted(() => {
   process.env.GEMINI_FALLBACK_MODEL = "flash"
 })
 
-import { describeGenerationFailure, generateWithFallback } from "./gemini"
+import { describeGenerationFailure, generateWithFallback, RESTART, streamWithFallback } from "./gemini"
+
+const fast = { retryDelayMs: 0 }
+
+/** Everything the stream yielded, plus the error it ended with, if any. */
+async function collect() {
+  const events: Array<string | typeof RESTART> = []
+  try {
+    for await (const event of streamWithFallback("q", fast)) events.push(event)
+  } catch (error) {
+    return { events, error: (error as Error).message }
+  }
+  return { events, error: null }
+}
 
 beforeEach(() => {
   calls.length = 0
   failing.clear()
+  streams.length = 0
 })
 
 describe("generateWithFallback", () => {
@@ -48,7 +75,60 @@ describe("generateWithFallback", () => {
 
   it("reports every attempt when all of them fail", async () => {
     failing.add("k1/lite").add("k2/lite").add("k1/flash")
-    await expect(generateWithFallback("q")).rejects.toThrow(/primary key.*secondary key.*fallback model flash/)
+    await expect(generateWithFallback("q", fast)).rejects.toThrow(/primary key.*secondary key.*fallback model flash/)
+    expect(calls).toHaveLength(6) // two rounds of three
+  })
+})
+
+describe("streamWithFallback", () => {
+  const overloaded = { error: "[503 ] This model is currently experiencing high demand." }
+
+  it("streams from the primary key when it works", async () => {
+    expect(await collect()).toEqual({ events: ["answer from k1/lite"], error: null })
+  })
+
+  it("moves on when a stream opens and then fails before any text", async () => {
+    streams.push(overloaded)
+    expect(await collect()).toEqual({ events: ["answer from k2/lite"], error: null })
+  })
+
+  it("tries the whole list once more after a pause", async () => {
+    streams.push(overloaded, overloaded, overloaded)
+    expect(await collect()).toEqual({ events: ["answer from k1/lite"], error: null })
+    expect(calls).toEqual(["k1/lite", "k2/lite", "k1/flash", "k1/lite"])
+  })
+
+  it("gives up after the second round", async () => {
+    streams.push(...Array(6).fill(overloaded))
+    const result = await collect()
+    expect(result.events).toEqual([])
+    expect(result.error).toMatch(/Every attempt failed/)
+    expect(calls).toHaveLength(6)
+  })
+
+  it("restarts once on the backup model when a stream dies mid-answer", async () => {
+    streams.push({ text: ["half"], error: "Error reading from the stream" }, { text: ["whole ", "answer"] })
+    expect(await collect()).toEqual({ events: ["half", RESTART, "whole ", "answer"], error: null })
+    expect(calls).toEqual(["k1/lite", "k1/flash"])
+  })
+
+  it("does not ask for the partial text to be cleared if the backup produces nothing", async () => {
+    streams.push({ text: ["half"], error: "Error reading from the stream" }, overloaded)
+    const result = await collect()
+    expect(result.events).toEqual(["half"])
+    expect(result.error).toMatch(/high demand/)
+  })
+
+  it("restarts only once", async () => {
+    streams.push({ text: ["half"], error: "dropped" }, { text: ["again"], error: "dropped twice" })
+    expect(await collect()).toEqual({ events: ["half", RESTART, "again"], error: "dropped twice" })
+    expect(calls).toHaveLength(2)
+  })
+
+  it.each(["RECITATION", "SAFETY"])("never retries an answer stopped for %s", async (reason) => {
+    streams.push({ error: `Candidate was blocked due to ${reason}` })
+    expect((await collect()).error).toBe(`Candidate was blocked due to ${reason}`)
+    expect(calls).toHaveLength(1)
   })
 })
 

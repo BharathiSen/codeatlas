@@ -1,6 +1,6 @@
 import { after, NextResponse } from "next/server";
 import { fetchFileContent } from "@/lib/github";
-import { describeGenerationFailure, generateWithFallback, MODEL_NAME, streamWithFallback } from "@/lib/gemini";
+import { describeGenerationFailure, generateWithFallback, isContentBlock, MODEL_NAME, RESTART, streamWithFallback } from "@/lib/gemini";
 import { logger } from '@/lib/logger';
 import {
   buildPrompt,
@@ -483,14 +483,18 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
      */
     if (stream) {
       const encoder = new TextEncoder();
+      let disconnected = false;
       const body = new ReadableStream({
+        cancel() {
+          disconnected = true;
+        },
         async start(controller) {
           const send = (event: Record<string, unknown>) =>
             controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
 
-          // Outside the try: a failure after text has gone out is not refunded,
-          // or disconnecting mid-answer would make answers free.
+          // Outside the try: whether a failure is refunded depends on how far it got.
           let firstTokenMs: number | undefined;
+          let generated = false;
 
           try {
             // Accumulated so a streamed answer populates the cache too —
@@ -499,10 +503,16 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
             let full = '';
 
             for await (const chunk of streamWithFallback(prompt)) {
+              if (chunk === RESTART) {
+                full = '';
+                send({ type: 'reset' });
+                continue;
+              }
               firstTokenMs ??= Date.now() - startedAt;
               full += chunk;
               send({ type: 'chunk', text: chunk });
             }
+            generated = true;
 
             const usage = {
               estimatedPromptTokens: promptTokens,
@@ -536,12 +546,18 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
           } catch (error) {
             const message = error instanceof Error ? error.message : 'Unknown error';
             logger.error(`Streaming failed: ${message}`, { prefix: 'Gemini' });
-            if (firstTokenMs === undefined) await RateLimiter.refund(quotaSubject);
-            const { code, error: reason } = describeGenerationFailure(message);
-            send({ type: 'error', code, error: reason });
+            // A provider failure is not the visitor's cost, however far it got.
+            // Text already read is, if they left or the model blocked the rest —
+            // otherwise either would be a way to get answers for free.
+            const owed = firstTokenMs !== undefined && (generated || disconnected || isContentBlock(message));
+            if (!owed) await RateLimiter.refund(quotaSubject);
+            if (!disconnected) {
+              const { code, error: reason } = describeGenerationFailure(message);
+              send({ type: 'error', code, error: reason });
+            }
           } finally {
             clearTimeout(timeoutId);
-            controller.close();
+            if (!disconnected) controller.close();
           }
         },
       });

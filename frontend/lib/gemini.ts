@@ -30,6 +30,23 @@ export interface GenerationOptions {
   /** Defaults to the conversational setting. Analyses use a lower value. */
   temperature?: number;
   maxOutputTokens?: number;
+  /** Pause before the second round of attempts. */
+  retryDelayMs?: number;
+}
+
+/**
+ * Yielded by `streamWithFallback` when generation has started again from the
+ * beginning: whatever text came before it is to be discarded.
+ */
+export const RESTART = Symbol('restart');
+
+/** True when the model refused its own output. Deterministic enough that retrying is pointless. */
+export function isContentBlock(message: string): boolean {
+  return /RECITATION|SAFETY|blocked/i.test(message);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : 'Unknown error';
 }
 
 interface Attempt {
@@ -48,18 +65,29 @@ function attempts(): Attempt[] {
   return list;
 }
 
-/** Run `start` against each attempt until one succeeds; report every failure if none does. */
-async function withFailover<T>(start: (attempt: Attempt) => Promise<T>): Promise<T> {
+/**
+ * Run `start` against each attempt until one succeeds, then, after a short
+ * pause, against each once more: an overloaded model is often free again a
+ * second later. Reports every failure if none succeeds.
+ */
+async function withFailover<T>(
+  start: (attempt: Attempt) => Promise<T>,
+  { retryDelayMs = 1_500 }: GenerationOptions
+): Promise<T> {
   const failures: string[] = [];
-  for (const attempt of attempts()) {
-    try {
-      const result = await start(attempt);
-      logger.info(`Generating with ${attempt.label}`, { prefix: 'Gemini' });
-      return result;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      logger.warn(`${attempt.label} failed: ${message}`, { prefix: 'Gemini' });
-      failures.push(`${attempt.label}: ${message}`);
+  for (let round = 0; round < 2; round++) {
+    if (round > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    for (const attempt of attempts()) {
+      try {
+        const result = await start(attempt);
+        logger.info(`Generating with ${attempt.label}`, { prefix: 'Gemini' });
+        return result;
+      } catch (error) {
+        const message = messageOf(error);
+        if (isContentBlock(message)) throw error;
+        logger.warn(`${attempt.label} failed: ${message}`, { prefix: 'Gemini' });
+        failures.push(`${attempt.label}: ${message}`);
+      }
     }
   }
   throw new Error(`Every attempt failed. ${failures.join(' | ')}`);
@@ -75,26 +103,58 @@ function request(prompt: string, options: GenerationOptions) {
   };
 }
 
-/**
- * Stream content, failing over across keys and models.
- *
- * Failover only covers *starting* the stream. Once the first chunk has been
- * emitted the client has already rendered text, so silently restarting
- * elsewhere would duplicate or contradict what the user is reading — a
- * mid-stream failure is surfaced instead.
- */
-export async function* streamWithFallback(
+async function* textStream(
+  { client, model }: Attempt,
   prompt: string,
-  options: GenerationOptions = {}
+  options: GenerationOptions
 ): AsyncGenerator<string> {
-  const stream = await withFailover(async ({ client, model }) =>
-    (await client.getGenerativeModel({ model }).generateContentStream(request(prompt, options))).stream
-  );
-
+  const { stream, response } = await client.getGenerativeModel({ model }).generateContentStream(request(prompt, options));
+  // The SDK also rejects `response` when the stream fails. The failure is
+  // handled through `stream`; left alone, this one is an unhandled rejection.
+  response.catch(() => {});
   for await (const chunk of stream) {
     const text = chunk.text();
     if (text) yield text;
   }
+}
+
+/**
+ * Stream content, failing over across keys and models.
+ *
+ * Until the first text arrives nothing has been shown, so any attempt may be
+ * replaced by the next. A stream that dies after that is regenerated once, on
+ * the last model in the list: `RESTART` is yielded first — and only once the
+ * replacement has produced text — so the caller discards the partial answer
+ * instead of appending to it.
+ */
+export async function* streamWithFallback(
+  prompt: string,
+  options: GenerationOptions = {}
+): AsyncGenerator<string | typeof RESTART> {
+  const { first, rest } = await withFailover(async (attempt) => {
+    const rest = textStream(attempt, prompt, options);
+    return { first: await rest.next(), rest };
+  }, options);
+
+  if (first.done) return;
+  yield first.value;
+
+  try {
+    yield* rest;
+    return;
+  } catch (error) {
+    const message = messageOf(error);
+    if (isContentBlock(message)) throw error;
+    logger.warn(`Stream failed mid-answer, regenerating: ${message}`, { prefix: 'Gemini' });
+  }
+
+  const backup = textStream(attempts().at(-1)!, prompt, options);
+  const replacement = await backup.next();
+  if (replacement.done) throw new Error('The replacement stream produced no text');
+
+  yield RESTART;
+  yield replacement.value;
+  yield* backup;
 }
 
 /**
@@ -108,7 +168,8 @@ export async function generateWithFallback(
   options: GenerationOptions = {}
 ): Promise<string> {
   return withFailover(async ({ client, model }) =>
-    (await client.getGenerativeModel({ model }).generateContent(request(prompt, options))).response.text()
+    (await client.getGenerativeModel({ model }).generateContent(request(prompt, options))).response.text(),
+    options
   );
 }
 

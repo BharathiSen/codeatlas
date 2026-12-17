@@ -311,6 +311,8 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
           }
 
           if (event.type === "chunk") applyChunk(event.text)
+          // The model dropped mid-answer and the server is writing it again.
+          else if (event.type === "reset") answer = ""
           else if (event.type === "error") streamError = event.error
           else if (event.type === "done") {
             if (event.rateLimit) {

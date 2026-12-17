@@ -52,6 +52,8 @@ vi.mock("@/lib/redis-cache-manager", () => ({
 vi.mock("@/lib/gemini", async (importOriginal) => ({
   // The real failure wording, so error paths are tested as visitors see them.
   describeGenerationFailure: (await importOriginal<typeof import("@/lib/gemini")>()).describeGenerationFailure,
+  isContentBlock: (await importOriginal<typeof import("@/lib/gemini")>()).isContentBlock,
+  RESTART: (await importOriginal<typeof import("@/lib/gemini")>()).RESTART,
   generateWithFallback: vi.fn(async () => "a grounded answer"),
   streamWithFallback: vi.fn(async function* () {
     yield "partial "
@@ -74,7 +76,7 @@ vi.mock("@/lib/metrics", () => ({
 
 import { POST } from "./route"
 import { RedisCacheManager } from "@/lib/redis-cache-manager"
-import { generateWithFallback, streamWithFallback } from "@/lib/gemini"
+import { generateWithFallback, RESTART, streamWithFallback } from "@/lib/gemini"
 import { RateLimiter } from "@/lib/rate-limiter"
 import { buildRetrievedContext, retrieve } from "@/lib/retrieval"
 import { recordAnswer } from "@/lib/metrics"
@@ -191,13 +193,50 @@ describe("POST /api/gemini — quota", () => {
     expect(RateLimiter.refund).toHaveBeenCalledOnce()
   })
 
-  it("keeps the charge for a stream that fails after text was sent", async () => {
+  it("refunds when the provider fails after text was sent", async () => {
     vi.mocked(streamWithFallback).mockImplementationOnce(async function* () {
       yield "half an answer"
-      throw new Error("connection lost")
+      throw new Error("Error reading from the stream")
     })
 
     await (await POST(post({ ...valid, stream: true }))).text()
+
+    expect(RateLimiter.refund).toHaveBeenCalledOnce()
+  })
+
+  it("keeps the charge when the model blocks its own answer part-way", async () => {
+    // Otherwise a prompt crafted to end in a block would read most of an answer for free.
+    vi.mocked(streamWithFallback).mockImplementationOnce(async function* () {
+      yield "most of an answer"
+      throw new Error("Candidate was blocked due to RECITATION")
+    })
+
+    await (await POST(post({ ...valid, stream: true }))).text()
+
+    expect(RateLimiter.refund).not.toHaveBeenCalled()
+  })
+
+  it("keeps the charge when the visitor disconnects mid-answer", async () => {
+    let resume = () => {}
+    const paused = new Promise<void>((resolve) => { resume = resolve })
+    let finished = () => {}
+    const closed = new Promise<void>((resolve) => { finished = resolve })
+    vi.mocked(streamWithFallback).mockImplementationOnce(async function* () {
+      try {
+        yield "half an answer"
+        await paused
+        yield "the rest"
+      } finally {
+        finished()
+      }
+    })
+
+    const reader = (await POST(post({ ...valid, stream: true }))).body!.getReader()
+    await reader.read()
+    await reader.cancel()
+    resume()
+    await closed
+    await new Promise((resolve) => setTimeout(resolve, 20))
 
     expect(RateLimiter.refund).not.toHaveBeenCalled()
   })
@@ -353,6 +392,22 @@ describe("POST /api/gemini — streaming", () => {
     )
     expect(events.at(-1).type).toBe("done")
     expect(events.at(-1).rateLimit).toBeDefined()
+  })
+
+  it("tells the client to clear the text when generation restarts, and saves only the new answer", async () => {
+    vi.mocked(streamWithFallback).mockImplementationOnce(async function* () {
+      yield "half"
+      yield RESTART
+      yield "whole answer"
+    })
+
+    const events = (await (await POST(post({ ...valid, stream: true }))).text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+
+    expect(events.map((e) => e.text ?? e.type)).toEqual(["half", "reset", "whole answer", "done"])
+    expect(JSON.parse(vi.mocked(RedisCacheManager.saveRaw).mock.calls[0][1]).response).toBe("whole answer")
   })
 
   it("times the first streamed token", async () => {
