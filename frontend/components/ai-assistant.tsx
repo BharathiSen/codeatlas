@@ -400,8 +400,9 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
   return (
     <div className="flex flex-col h-full min-h-0 bg-background border-l border-border">
       {/* Header */}
-      {/* From lg to xl the chat pane is only ~300px wide, so the status line folds away there and spacing tightens. */}
-      <div className="px-4 xl:px-6 py-4 border-b border-border flex items-center justify-between gap-2 bg-background/50 backdrop-blur-sm z-10">
+      {/* From lg to xl the chat pane is only ~300px wide, so the status line folds away there and spacing tightens.
+          The pane can be dragged narrower still, so the controls wrap under the title rather than over it. */}
+      <div className="px-4 xl:px-6 py-4 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-background/50 backdrop-blur-sm z-10">
         <div className="flex min-w-0 items-center gap-3">
           <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-primary/15 via-primary/10 to-accent-3/15 flex items-center justify-center border border-primary/25 overflow-hidden">
             <Image src="/logo.svg" alt="CodeAtlas" width={20} height={20} className="w-5 h-5" />
@@ -433,7 +434,7 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
             </div>
           </div>
         </div>
-        <div className="flex flex-none items-center gap-2 xl:gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 xl:gap-3">
           <AIRateLimit />
           <ConversationMenu
             username={username}
@@ -447,7 +448,9 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
       </div>
 
       {/* Messages Area */}
-      <ScrollArea className="flex-1 min-h-0">
+      {/* Radix wraps the content in a `display: table` div, which grows to the widest
+          code line and pushes every message past the edge of the pane. */}
+      <ScrollArea className="flex-1 min-h-0 [&_[data-radix-scroll-area-viewport]>div]:!block">
         <div className="flex flex-col gap-6 p-6">
           {messages.map((message, index) => (
             <ChatMessage key={index} message={message} username={username} repo={repo} />
@@ -623,7 +626,8 @@ const ChatMessage = memo(function ChatMessage({
             : "bg-muted border border-border text-foreground rounded-tl-sm"
             }`}
         >
-          <Markdown fileLinks={{ username, repo }}>{message.content}</Markdown>
+          {/* The first block's own top margin would add to the bubble's padding. */}
+          <Markdown fileLinks={{ username, repo }} className="[&>:first-child]:mt-0">{message.content}</Markdown>
         </div>
         {message.grounding && (
           <span className="mt-1 px-1 font-mono text-[10px] text-muted-foreground">
