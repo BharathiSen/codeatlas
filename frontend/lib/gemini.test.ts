@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const calls: string[] = []
 const failing = new Set<string>()
 /** Per-call stream behaviour, in order: text to yield, then optionally an error to throw. */
-const streams: Array<{ text?: string[]; error?: string }> = []
+const streams: Array<{ text?: string[]; error?: string; freeze?: boolean }> = []
+/** The abort signal each streaming request was given. */
+const signals: AbortSignal[] = []
 
 vi.mock("@google/generative-ai", () => ({
   GoogleGenerativeAI: class {
@@ -11,14 +13,16 @@ vi.mock("@google/generative-ai", () => ({
     getGenerativeModel({ model }: { model: string }) {
       const id = `${this.key}/${model}`
       return {
-        generateContentStream: async () => {
+        generateContentStream: async (_request: unknown, options?: { signal?: AbortSignal }) => {
           calls.push(id)
-          const { text = [], error } = streams.shift() ?? { text: [`answer from ${id}`] }
+          if (options?.signal) signals.push(options.signal)
+          const { text = [], error, freeze } = streams.shift() ?? { text: [`answer from ${id}`] }
           return {
             response: error ? Promise.reject(new Error(error)) : Promise.resolve({}),
             stream: (async function* () {
               for (const t of text) yield { text: () => t }
               if (error) throw new Error(error)
+              if (freeze) await new Promise(() => {})
             })(),
           }
         },
@@ -42,7 +46,7 @@ vi.hoisted(() => {
 
 import { describeGenerationFailure, generateWithFallback, RESTART, streamWithFallback } from "./gemini"
 
-const fast = { retryDelayMs: 0 }
+const fast = { retryDelayMs: 0, firstTextTimeoutMs: 40, stallTimeoutMs: 40 }
 
 /** Everything the stream yielded, plus the error it ended with, if any. */
 async function collect() {
@@ -59,6 +63,7 @@ beforeEach(() => {
   calls.length = 0
   failing.clear()
   streams.length = 0
+  signals.length = 0
 })
 
 describe("generateWithFallback", () => {
@@ -124,6 +129,31 @@ describe("streamWithFallback", () => {
     expect(await collect()).toEqual({ events: ["half", RESTART, "again"], error: "dropped twice" })
     expect(calls).toHaveLength(2)
   })
+
+  it("moves on when a stream opens and then sends nothing", async () => {
+    streams.push({ freeze: true })
+    expect(await collect()).toEqual({ events: ["answer from k2/lite"], error: null })
+  }, 2_000)
+
+  it("regenerates on the backup model when a stream goes silent mid-answer", async () => {
+    streams.push({ text: ["half"], freeze: true }, { text: ["whole answer"] })
+    expect(await collect()).toEqual({ events: ["half", RESTART, "whole answer"], error: null })
+    expect(calls).toEqual(["k1/lite", "k1/flash"])
+  }, 2_000)
+
+  it("gives up, rather than hanging, when the replacement goes silent too", async () => {
+    streams.push({ text: ["half"], freeze: true }, { freeze: true })
+    const result = await collect()
+    expect(result.events).toEqual(["half"])
+    expect(result.error).toMatch(/No text from the model/)
+  }, 2_000)
+
+  it("cancels the request behind a stream it has given up on", async () => {
+    streams.push({ text: ["half"], freeze: true }, { text: ["whole answer"] })
+    await collect()
+    expect(signals).toHaveLength(2)
+    expect(signals[0].aborted).toBe(true)
+  }, 2_000)
 
   it.each(["RECITATION", "SAFETY"])("never retries an answer stopped for %s", async (reason) => {
     streams.push({ error: `Candidate was blocked due to ${reason}` })

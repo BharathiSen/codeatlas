@@ -32,6 +32,10 @@ export interface GenerationOptions {
   maxOutputTokens?: number;
   /** Pause before the second round of attempts. */
   retryDelayMs?: number;
+  /** How long a stream may take to produce its first text before it counts as failed. */
+  firstTextTimeoutMs?: number;
+  /** How long a stream that has started writing may go silent before it counts as failed. */
+  stallTimeoutMs?: number;
 }
 
 /**
@@ -103,18 +107,56 @@ function request(prompt: string, options: GenerationOptions) {
   };
 }
 
+/** `work`, or a rejection if it has not settled within `ms`. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`No text from the model for ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([work, expiry]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * One attempt's text.
+ *
+ * A model that stops sending without closing the connection raises no error on
+ * its own, so silence is timed and turned into one. The clock runs only while
+ * waiting on the model, and allows longer for the first text than between texts.
+ */
 async function* textStream(
   { client, model }: Attempt,
   prompt: string,
   options: GenerationOptions
 ): AsyncGenerator<string> {
-  const { stream, response } = await client.getGenerativeModel({ model }).generateContentStream(request(prompt, options));
-  // The SDK also rejects `response` when the stream fails. The failure is
-  // handled through `stream`; left alone, this one is an unhandled rejection.
-  response.catch(() => {});
-  for await (const chunk of stream) {
-    const text = chunk.text();
-    if (text) yield text;
+  const { firstTextTimeoutMs = 30_000, stallTimeoutMs = 15_000 } = options;
+  const abort = new AbortController();
+  try {
+    const opening = client
+      .getGenerativeModel({ model })
+      .generateContentStream(request(prompt, options), { signal: abort.signal });
+    // The SDK also rejects `response` when the stream fails. The failure is
+    // handled through `stream`; left alone, this one is an unhandled rejection.
+    opening.then(({ response }) => response.catch(() => {}), () => {});
+
+    const { stream } = await within(opening, firstTextTimeoutMs);
+    const chunks = stream[Symbol.asyncIterator]();
+    let patience = firstTextTimeoutMs;
+    while (true) {
+      const next = await within(chunks.next(), patience);
+      if (next.done) return;
+      const text = next.value.text();
+      if (text) {
+        patience = stallTimeoutMs;
+        yield text;
+      }
+    }
+  } finally {
+    // Also cancels the request behind an attempt that was given up on.
+    abort.abort();
   }
 }
 

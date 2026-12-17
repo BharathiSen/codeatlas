@@ -115,10 +115,6 @@ function refuseForQuota(rateLimit: RateLimitInfo, subject: string) {
 
 async function handlePost(req: Request) {
   const startedAt = Date.now();
-  // Scoped per request: a module-level handle would be shared across concurrent
-  // requests and cleared by whichever finished first.
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
   try {
     // Signed-in users get their own budget; anonymous callers share one by address.
     const quotaSubject = await getQuotaSubject(req);
@@ -220,10 +216,6 @@ async function handlePost(req: Request) {
         }
       }
     }
-
-    // Set a longer timeout for Vercel
-    const controller = new AbortController();
-    timeoutId = setTimeout(() => controller.abort(), 120000); // 120 second timeout
 
     logger.info(`[${new Date().toISOString()}] Starting query processing for repository: ${repoKey}`, { prefix: 'Query' });
 
@@ -452,7 +444,6 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
     );
 
     if (promptTokens > MAX_PROMPT_TOKENS) {
-      clearTimeout(timeoutId);
       logger.warn(
         `Refusing ${repoKey}: ~${promptTokens} tokens exceeds the ${MAX_PROMPT_TOKENS} budget`,
         { prefix: 'Prompt' }
@@ -469,7 +460,6 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
     // the last slot. Given back below if no answer is produced.
     const rateLimit = await RateLimiter.reserve(quotaSubject);
     if (!rateLimit.allowed) {
-      clearTimeout(timeoutId);
       return refuseForQuota(rateLimit, quotaSubject);
     }
 
@@ -556,7 +546,6 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
               send({ type: 'error', code, error: reason });
             }
           } finally {
-            clearTimeout(timeoutId);
             if (!disconnected) controller.close();
           }
         },
@@ -589,7 +578,6 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
       username, repo, query, answer: response, tokenCount: promptTokens, conversationId,
     });
 
-    clearTimeout(timeoutId);
     const latencyMs = Date.now() - startedAt;
     after(() => recordAnswer({
       cached: false,
@@ -603,7 +591,6 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
       success: true, response, rateLimit, usage, conversationId: savedConversationId,
     });
   } catch (error) {
-    clearTimeout(timeoutId);
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     const isTimeout = errorMessage.includes('aborted') || errorMessage.includes('timeout');
 
