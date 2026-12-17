@@ -131,3 +131,44 @@ jobs:
           fi
 
           [ "$failures" -eq 0 ] || { echo "$failures check(s) failed"; exit 1; }
+
+  prerun:
+    name: Pre-run the example analyses
+    # After the probe, so a broken deployment is reported once, by the probe.
+    needs: probe
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Load each example and run its six analyses
+        env:
+          WEB_URL: ${{ vars.PROBE_WEB_URL }}
+          SERVICE_TOKEN: ${{ secrets.INGEST_SERVICE_TOKEN }}
+        run: |
+          # The home page's example repositories should open with all six
+          # analyses ready, without a visitor spending quota. A saved analysis is
+          # keyed by the repository's content and kept eight days, renewed when
+          # viewed, so most days every call here is a cache hit and generates
+          # nothing; only a changed repository or a lapsed entry is generated.
+          # Charged to its own signed-in-sized budget (100 a day), never a visitor's.
+          # Failures are warnings: the probe above is the alarm.
+          set -uo pipefail
+          headers=(-H "content-type: application/json" -H "x-service-token: $SERVICE_TOKEN" -H "x-quota-subject: user:prerun")
+          for full in expressjs/cors chalk/chalk tiangolo/typer pallets/click; do
+            owner="${full%%/*}"; name="${full##*/}"
+            body=$(jq -n --arg u "$owner" --arg r "$name" '{username: $u, repo: $r}')
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 300 -X POST "$WEB_URL/api/collect-repo-data" "${headers[@]}" -d "$body")
+            if [ "$code" != "200" ]; then
+              echo "::warning::$full could not be loaded (HTTP $code); its analyses were skipped"
+              continue
+            fi
+            for kind in architecture modules api dependencies onboarding health; do
+              body=$(jq -n --arg u "$owner" --arg r "$name" --arg k "$kind" '{username: $u, repo: $r, kind: $k}')
+              reply=$(curl -s --max-time 300 -X POST "$WEB_URL/api/insights" "${headers[@]}" -d "$body")
+              if [ "$(echo "$reply" | jq -r '.success' 2>/dev/null)" = "true" ]; then
+                echo "$full $kind: $( [ "$(echo "$reply" | jq -r '.cached')" = "true" ] && echo saved || echo generated)"
+              else
+                echo "::warning::$full $kind failed: $(echo "$reply" | jq -r '.error // .message // .' 2>/dev/null | head -c 200)"
+              fi
+            done
+          done

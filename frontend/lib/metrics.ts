@@ -1,6 +1,10 @@
 import { RedisCacheManager } from '@/lib/redis-cache-manager';
 import { logger } from '@/lib/logger';
 import type { RetrievalReportedReason } from '@/lib/retrieval';
+import type { Provider } from '@/lib/gemini';
+
+/** Every provider an answer can come from, in the order the stats page lists them. */
+export const PROVIDERS: Provider[] = ['groq', 'gemini'];
 
 /**
  * Daily answer metrics — the first numbers about the live system (L14).
@@ -53,6 +57,14 @@ export interface AnswerRecord {
   timings?: { retrievalMs?: number; contextMs?: number; firstTokenMs?: number };
   /** For a grounded answer: the whole-repository prompt retrieval replaced. */
   wholeRepoTokens?: number;
+  /** Which provider generated it. Absent on a cache hit, which generated nothing. */
+  provider?: Provider;
+}
+
+/** One provider's share of the answers it generated, and how fast. */
+export interface ProviderStats extends Percentiles {
+  answers: number;
+  firstToken: Percentiles;
 }
 
 export interface Percentiles {
@@ -72,6 +84,7 @@ export interface DayStats extends Percentiles {
   groundedPromptTokens: number;
   /** …and the whole-repository prompts those answers would have sent instead. */
   groundedWholeRepoTokens: number;
+  providers: Record<Provider, ProviderStats>;
 }
 
 /** UTC calendar day, the bucket every counter is keyed by. */
@@ -109,6 +122,7 @@ export async function recordAnswer(record: AnswerRecord): Promise<void> {
         .hincrby(key, 'grounded_prompt_tokens', tokens(record.promptTokens))
         .hincrby(key, 'grounded_whole_repo_tokens', tokens(record.wholeRepoTokens));
     }
+    if (record.provider) transaction.hincrby(key, `provider_${record.provider}`, 1);
     transaction.expire(key, RETENTION_SECONDS);
 
     const samples: Array<[suffix: string, ms: number | undefined]> = [
@@ -117,6 +131,12 @@ export async function recordAnswer(record: AnswerRecord): Promise<void> {
       ['latency:context', record.timings?.contextMs],
       ['latency:first_token', record.timings?.firstTokenMs],
     ];
+    if (record.provider) {
+      samples.push(
+        [`latency:${record.provider}`, record.latencyMs],
+        [`latency:first_token:${record.provider}`, record.timings?.firstTokenMs]
+      );
+    }
     for (const [suffix, ms] of samples) {
       if (ms === undefined) continue;
       transaction
@@ -141,9 +161,13 @@ export interface WindowStats {
   total: DayStats;
 }
 
-type Samples = { total: number[] } & Record<Stage, number[]>;
+type ProviderSeries = `${Provider}Total` | `${Provider}FirstToken`;
+type Samples = { total: number[] } & Record<Stage, number[]> & Record<ProviderSeries, number[]>;
 
-const emptySamples = (): Samples => ({ total: [], retrieval: [], context: [], firstToken: [] });
+const emptySamples = (): Samples => ({
+  total: [], retrieval: [], context: [], firstToken: [],
+  groqTotal: [], groqFirstToken: [], geminiTotal: [], geminiFirstToken: [],
+});
 
 function toStats(day: string, counts: Record<string, string>, samples: Samples): DayStats {
   const count = (name: string) => Number(counts[name] ?? 0);
@@ -167,6 +191,16 @@ function toStats(day: string, counts: Record<string, string>, samples: Samples):
     >,
     groundedPromptTokens: count('grounded_prompt_tokens'),
     groundedWholeRepoTokens: count('grounded_whole_repo_tokens'),
+    providers: Object.fromEntries(
+      PROVIDERS.map((provider) => [
+        provider,
+        {
+          answers: count(`provider_${provider}`),
+          ...percentiles(samples[`${provider}Total`]),
+          firstToken: percentiles(samples[`${provider}FirstToken`]),
+        },
+      ])
+    ) as Record<Provider, ProviderStats>,
   };
 }
 
@@ -183,6 +217,10 @@ export async function readDailyStats(days = 7): Promise<WindowStats | null> {
       ['latency:retrieval', 'retrieval'],
       ['latency:context', 'context'],
       ['latency:first_token', 'firstToken'],
+      ...PROVIDERS.flatMap((provider): Array<[string, keyof Samples]> => [
+        [`latency:${provider}`, `${provider}Total`],
+        [`latency:first_token:${provider}`, `${provider}FirstToken`],
+      ]),
     ];
     const stride = 1 + series.length;
 

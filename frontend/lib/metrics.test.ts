@@ -131,6 +131,25 @@ describe("answer metrics", () => {
     expect(total.stages.firstToken).toEqual({ p50Ms: 1500, p95Ms: 2500 })
   })
 
+  it("counts each provider's answers and speed apart, leaving cache hits out", async () => {
+    for (const [provider, firstTokenMs, latencyMs] of [
+      ["groq", 500, 2000],
+      ["groq", 700, 2600],
+      ["gemini", 4000, 9000],
+    ] as const) {
+      await recordAnswer({
+        cached: false, retrieval: { used: true }, latencyMs, promptTokens: 1,
+        timings: { firstTokenMs }, provider,
+      })
+    }
+    await recordAnswer({ cached: true, retrieval: { used: true }, latencyMs: 30, promptTokens: 0 })
+
+    const { providers } = (await readDailyStats(1))!.total
+
+    expect(providers.groq).toEqual({ answers: 2, p50Ms: 2000, p95Ms: 2600, firstToken: { p50Ms: 500, p95Ms: 700 } })
+    expect(providers.gemini).toEqual({ answers: 1, p50Ms: 9000, p95Ms: 9000, firstToken: { p50Ms: 4000, p95Ms: 4000 } })
+  })
+
   it("sums grounded prompt tokens against the whole-repository prompt they replaced", async () => {
     await recordAnswer({
       cached: false, retrieval: { used: true }, latencyMs: 1, promptTokens: 3_000, wholeRepoTokens: 60_000,

@@ -61,7 +61,8 @@ vi.mock("@/lib/gemini", async (importOriginal) => ({
   }),
 }))
 
-vi.mock("@/lib/retrieval", () => ({
+vi.mock("@/lib/retrieval", async (importOriginal) => ({
+  toSources: (await importOriginal<typeof import("@/lib/retrieval")>()).toSources,
   retrieve: vi.fn(async () => ({ chunks: [], available: false })),
   buildRetrievedContext: vi.fn(() => ({ context: "", used: 0, omitted: 0 })),
 }))
@@ -313,7 +314,21 @@ describe("POST /api/gemini — success envelope", () => {
     })
 
     const body = await (await POST(post(valid))).json()
-    expect(body.usage.retrieval).toEqual({ used: true, chunks: 1 })
+    expect(body.usage.retrieval).toEqual({
+      used: true,
+      chunks: 1,
+      sources: [{ path: "lib/a.ts", symbol: "f", startLine: 1, endLine: 9 }],
+    })
+  })
+
+  it("reports and records which model answered", async () => {
+    vi.mocked(generateWithFallback).mockImplementationOnce(async (_prompt, options) => {
+      options?.onAnswer?.({ provider: "groq", model: "openai/gpt-oss-120b" })
+      return "a grounded answer"
+    })
+    const body = await (await POST(post(valid))).json()
+    expect(body.usage.answeredBy).toEqual({ provider: "groq", model: "openai/gpt-oss-120b" })
+    expect(vi.mocked(recordAnswer).mock.calls[0][0].provider).toBe("groq")
   })
 
   it("records stage timings and the whole-repository prompt a grounded answer replaced", async () => {

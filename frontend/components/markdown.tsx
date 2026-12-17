@@ -58,7 +58,7 @@ const InsideLink = createContext(false)
  * (`[\`lib/a.ts\`](https://…)`) it renders as plain code: an anchor inside an
  * anchor is invalid HTML, and the outer link already says where to go.
  */
-function CitationLink({ href, title, className, children }: {
+export function CitationLink({ href, title, className, children }: {
   href: string
   title: string
   /** The inline-code look; link decoration is added here. */

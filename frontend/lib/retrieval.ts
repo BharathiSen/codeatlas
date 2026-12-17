@@ -70,6 +70,26 @@ export type RetrievalReportedReason =
   | 'file_scoped'
   | 'not_attempted';
 
+/**
+ * An excerpt an answer was grounded in, as the visitor sees it: where it is,
+ * not its text. Sent with the answer so the excerpts can be opened.
+ */
+export interface RetrievalSource {
+  path: string;
+  symbol: string | null;
+  startLine: number;
+  endLine: number;
+}
+
+export function toSources(chunks: RetrievedChunk[]): RetrievalSource[] {
+  return chunks.map(({ path, symbol, start_line, end_line }) => ({
+    path,
+    symbol,
+    startLine: start_line,
+    endLine: end_line,
+  }));
+}
+
 export interface RetrievalResult {
   chunks: RetrievedChunk[];
   /** False when retrieval was unavailable and the caller should fall back. */

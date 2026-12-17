@@ -1,6 +1,6 @@
 import { after, NextResponse } from "next/server";
 import { fetchFileContent } from "@/lib/github";
-import { describeGenerationFailure, generateWithFallback, isContentBlock, MODEL_NAME, RESTART, streamWithFallback } from "@/lib/gemini";
+import { describeGenerationFailure, generateWithFallback, isContentBlock, MODEL_NAME, RESTART, streamWithFallback, type AnsweredBy } from "@/lib/gemini";
 import { logger } from '@/lib/logger';
 import {
   buildPrompt,
@@ -16,7 +16,7 @@ import { internalCallHeaders } from '@/lib/internal-call';
 import { auth, getQuotaSubject } from '@/lib/auth';
 import { persistTurn } from '@/lib/conversations';
 import { apiError, ErrorCode, isValidRepoSegment } from '@/lib/api-response';
-import { buildRetrievedContext, retrieve, type RetrievalReportedReason } from '@/lib/retrieval';
+import { buildRetrievedContext, retrieve, toSources, type RetrievalReportedReason, type RetrievalSource } from '@/lib/retrieval';
 import { recordAnswer } from '@/lib/metrics';
 import { buildRetrievedPrompt } from '@/lib/prompt-generator';
 import { currentRequestId, withRequestId } from '@/lib/request-context';
@@ -56,6 +56,11 @@ function ndjsonResponse(body: BodyInit): Response {
   });
 }
 
+/** The model a saved turn records: the one that answered, or the configured one for older cached answers. */
+function modelName(answeredBy?: AnsweredBy): string {
+  return answeredBy ? `${answeredBy.provider}:${answeredBy.model}` : MODEL_NAME;
+}
+
 /**
  * Save a completed turn for a signed-in user, if persistence is available.
  *
@@ -70,6 +75,7 @@ async function savePersistedTurn(turn: {
   answer: string;
   tokenCount: number;
   conversationId?: string;
+  answeredBy?: AnsweredBy;
 }): Promise<string | null> {
   try {
     const session = await auth();
@@ -84,7 +90,7 @@ async function savePersistedTurn(turn: {
       question: turn.query,
       answer: turn.answer,
       tokenCount: turn.tokenCount,
-      model: MODEL_NAME,
+      model: modelName(turn.answeredBy),
     });
   } catch (error) {
     logger.error(`Conversation not persisted: ${error}`, { prefix: 'DB' });
@@ -176,6 +182,7 @@ async function handlePost(req: Request) {
           const savedConversationId = await savePersistedTurn({
             username, repo, query, answer: cached.response,
             tokenCount: cached.usage.estimatedPromptTokens, conversationId,
+            answeredBy: cached.usage.answeredBy,
           });
 
           // After the response: metrics are best-effort and never on an answer's path.
@@ -225,6 +232,13 @@ async function handlePost(req: Request) {
     let historyTurns = 0;
     let retrievalUsed = false;
     let chunksUsed = 0;
+    /** The excerpts the prompt carried, sent back so the visitor can open them. */
+    let sources: RetrievalSource[] = [];
+    /** Set by the failover once an attempt answers; read only after generation. */
+    let answeredBy: AnsweredBy | undefined;
+    const onAnswer = (who: AnsweredBy) => {
+      answeredBy = who;
+    };
     /*
      * Why the whole-repository fallback was taken, surfaced on the response.
      *
@@ -338,6 +352,7 @@ Provide a detailed, technical response that directly addresses the user's query 
               historyTurns = built.historyTurns;
               retrievalUsed = true;
               chunksUsed = budget.used;
+              sources = toSources(retrieved.chunks.slice(0, budget.used));
               wholeRepoTokens = Math.min(
                 estimateTokens(repoData.tree) + estimateTokens(repoData.content),
                 MAX_PROMPT_TOKENS
@@ -463,6 +478,17 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
       return refuseForQuota(rateLimit, quotaSubject);
     }
 
+    // Built once generation has finished, so it names the model that answered.
+    const answerUsage = (): CachedAnswer['usage'] => ({
+      estimatedPromptTokens: promptTokens,
+      truncated: promptTruncated,
+      historyTurns,
+      retrieval: retrievalUsed
+        ? { used: true, chunks: chunksUsed, sources }
+        : { used: false, reason: retrievalFallbackReason ?? 'not_attempted' },
+      ...(answeredBy ? { answeredBy } : {}),
+    });
+
     /*
      * Streaming is opt-in via `stream: true`. Without it the JSON envelope below
      * is byte-for-byte what it always was, so existing callers are unaffected.
@@ -492,7 +518,7 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
             // which transport the first caller happened to use.
             let full = '';
 
-            for await (const chunk of streamWithFallback(prompt)) {
+            for await (const chunk of streamWithFallback(prompt, { onAnswer })) {
               if (chunk === RESTART) {
                 full = '';
                 send({ type: 'reset' });
@@ -504,21 +530,14 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
             }
             generated = true;
 
-            const usage = {
-              estimatedPromptTokens: promptTokens,
-              truncated: promptTruncated,
-              historyTurns,
-              retrieval: retrievalUsed
-        ? { used: true, chunks: chunksUsed }
-        : { used: false, reason: retrievalFallbackReason ?? 'not_attempted' },
-            };
+            const usage = answerUsage();
 
             if (answerKey && full) {
               await RedisCacheManager.saveRaw(answerKey, JSON.stringify({ response: full, usage }));
             }
 
             const savedConversationId = await savePersistedTurn({
-              username, repo, query, answer: full, tokenCount: promptTokens, conversationId,
+              username, repo, query, answer: full, tokenCount: promptTokens, conversationId, answeredBy,
             });
 
             send({ type: 'done', rateLimit, usage, conversationId: savedConversationId });
@@ -532,6 +551,7 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
               promptTokens,
               timings: { retrievalMs, contextMs, firstTokenMs },
               wholeRepoTokens,
+              provider: answeredBy?.provider,
             });
           } catch (error) {
             const message = error instanceof Error ? error.message : 'Unknown error';
@@ -555,19 +575,12 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
     }
 
     // Generate response using Gemini (with fallback to secondary key)
-    const response = await generateWithFallback(prompt).catch(async (error) => {
+    const response = await generateWithFallback(prompt, { onAnswer }).catch(async (error) => {
       await RateLimiter.refund(quotaSubject);
       throw error;
     });
 
-    const usage = {
-      estimatedPromptTokens: promptTokens,
-      truncated: promptTruncated,
-      historyTurns,
-      retrieval: retrievalUsed
-        ? { used: true, chunks: chunksUsed }
-        : { used: false, reason: retrievalFallbackReason ?? 'not_attempted' },
-    };
+    const usage = answerUsage();
 
     // Written after the answer succeeded, so a failed generation is never cached.
     if (answerKey) {
@@ -575,7 +588,7 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
     }
 
     const savedConversationId = await savePersistedTurn({
-      username, repo, query, answer: response, tokenCount: promptTokens, conversationId,
+      username, repo, query, answer: response, tokenCount: promptTokens, conversationId, answeredBy,
     });
 
     const latencyMs = Date.now() - startedAt;
@@ -586,6 +599,7 @@ ${userQueryPrompt}Provide an insightful, technical response that directly addres
       promptTokens,
       timings: { retrievalMs, contextMs },
       wholeRepoTokens,
+      provider: answeredBy?.provider,
     }));
     return jsonWithRequestId({
       success: true, response, rateLimit, usage, conversationId: savedConversationId,

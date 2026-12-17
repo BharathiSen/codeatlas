@@ -8,6 +8,11 @@ vi.mock("@/lib/auth", () => ({
   getQuotaSubject: async () => "ip:test-ip",
 }))
 
+vi.mock("@/lib/internal-call", () => ({
+  // A trusted internal call names its own subject; ordinary requests are not one.
+  forwardedSubject: vi.fn(() => null),
+}))
+
 vi.mock("@/lib/rate-limiter", async (importOriginal) => ({
   quotaExhaustedRefusal: (await importOriginal<typeof import("@/lib/rate-limiter")>()).quotaExhaustedRefusal,
   RateLimiter: {
@@ -38,6 +43,9 @@ import { POST } from "./route"
 import { RateLimiter } from "@/lib/rate-limiter"
 import { RedisCacheManager } from "@/lib/redis-cache-manager"
 import { generateWithFallback } from "@/lib/gemini"
+import { forwardedSubject } from "@/lib/internal-call"
+
+const EIGHT_DAYS = 8 * 24 * 60 * 60
 
 const post = (body: unknown) =>
   new Request("http://localhost/api/insights", {
@@ -123,6 +131,48 @@ describe("POST /api/insights — caching", () => {
     const body = await (await POST(post(valid))).json()
     expect(body.success).toBe(true)
     expect(generateWithFallback).toHaveBeenCalledOnce()
+  })
+})
+
+describe("POST /api/insights — saved analyses", () => {
+  it("serves a saved analysis even when the daily limit is used up", async () => {
+    cache.raw = JSON.stringify({ markdown: "## Cached", truncated: false })
+    vi.mocked(RateLimiter.check).mockResolvedValue({ ...rateLimit, allowed: false })
+
+    const res = await POST(post(valid))
+    expect(res.status).toBe(200)
+    expect((await res.json()).data.markdown).toBe("## Cached")
+  })
+
+  it("keeps a viewed analysis for another eight days", async () => {
+    cache.raw = JSON.stringify({ markdown: "## Cached", truncated: false })
+    await POST(post(valid))
+    expect(RedisCacheManager.saveRaw).toHaveBeenCalledWith(expect.any(String), cache.raw, EIGHT_DAYS)
+  })
+
+  it("stores a new analysis for eight days", async () => {
+    await POST(post(valid))
+    expect(vi.mocked(RedisCacheManager.saveRaw).mock.calls[0][2]).toBe(EIGHT_DAYS)
+  })
+
+  it("only looks, when asked to: a miss generates nothing and spends nothing", async () => {
+    const body = await (await POST(post({ ...valid, cache_only: true }))).json()
+    expect(body).toMatchObject({ success: true, data: { kind: "architecture", markdown: null } })
+    expect(generateWithFallback).not.toHaveBeenCalled()
+    expect(RateLimiter.check).not.toHaveBeenCalled()
+  })
+
+  it("only looks, even before the repository is ingested", async () => {
+    cache.repo = null
+    const res = await POST(post({ ...valid, cache_only: true }))
+    expect(res.status).toBe(200)
+    expect((await res.json()).data.markdown).toBeNull()
+  })
+
+  it("charges a trusted internal call to the subject it names", async () => {
+    vi.mocked(forwardedSubject).mockReturnValueOnce("user:prewarm")
+    await POST(post(valid))
+    expect(RateLimiter.reserve).toHaveBeenCalledWith("user:prewarm")
   })
 })
 

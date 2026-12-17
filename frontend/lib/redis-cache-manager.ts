@@ -101,11 +101,11 @@ export class RedisCacheManager {
     }
   }
 
-  /** Write an arbitrary string under the shared repository TTL. */
-  static async saveRaw(key: string, value: string): Promise<void> {
+  /** Write an arbitrary string, by default under the shared repository TTL. */
+  static async saveRaw(key: string, value: string, ttlSeconds = CACHE_DURATION): Promise<void> {
     try {
       const client = await this.getClient();
-      await client.setex(key, CACHE_DURATION, value);
+      await client.setex(key, ttlSeconds, value);
       logger.info(`Cached ${key}`, { prefix: 'Cache' });
     } catch (error) {
       logger.error(`Cache save error for ${key}: ${error}`, { prefix: 'Cache' });

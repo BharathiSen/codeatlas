@@ -284,3 +284,37 @@ describe("Groq, first, with Gemini as the backup", () => {
     expect(groqCalls).toHaveLength(0)
   })
 })
+
+describe("reporting which model answered", () => {
+  afterEach(() => {
+    delete process.env.GROQ_API_KEY
+    vi.unstubAllGlobals()
+  })
+
+  it("names the Gemini attempt that answered", async () => {
+    failing.add("k1/lite").add("k2/lite")
+    const answered: unknown[] = []
+    await generateWithFallback("q", { onAnswer: (who) => answered.push(who) })
+    expect(answered).toEqual([{ provider: "gemini", model: "flash" }])
+  })
+
+  it("names Groq when it answers a stream", async () => {
+    process.env.GROQ_API_KEY = "gk"
+    vi.stubGlobal("fetch", async () =>
+      new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }] })}\n\ndata: [DONE]\n\n`)
+    )
+    const answered: unknown[] = []
+    for await (const _ of streamWithFallback("q", { ...fast, onAnswer: (who) => answered.push(who) })) void _
+    expect(answered).toEqual([{ provider: "groq", model: "openai/gpt-oss-120b" }])
+  })
+
+  it("names the replacement when an answer is regenerated", async () => {
+    streams.push({ text: ["half"], error: "dropped" }, { error: "[503 ] high demand" })
+    const answered: unknown[] = []
+    for await (const _ of streamWithFallback("q", { ...fast, onAnswer: (who) => answered.push(who) })) void _
+    expect(answered).toEqual([
+      { provider: "gemini", model: "lite" },
+      { provider: "gemini", model: "lite" },
+    ])
+  })
+})

@@ -24,6 +24,7 @@ interface InsightState {
    * nothing (signed in) instead of "Try again".
    */
   remedy?: "retry" | "sign-in" | "none"
+  /** True while generating, or — without `startedAt` — while looking for a saved analysis. */
   loading: boolean
   /** When the running request began. Kept here so switching tabs does not restart the percentage. */
   startedAt?: number
@@ -64,9 +65,10 @@ function AnalysisProgress({ startedAt }: { startedAt: number }) {
  * Repository intelligence surface: runs one whole-repository analysis at a time
  * and renders the resulting document.
  *
- * Results are cached server-side, so revisiting a tab is free. Each analysis is
- * requested explicitly rather than on mount — they consume the daily quota, and
- * silently spending it on six analyses nobody asked for would be hostile.
+ * Results are cached server-side, so revisiting a tab is free. Opening a tab
+ * only looks for a saved analysis (free, and the example repositories have all
+ * six pre-run); generating one is requested explicitly — it consumes the daily
+ * quota, and silently spending it on analyses nobody asked for would be hostile.
  */
 export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
   const [active, setActive] = useState<InsightKind>(INSIGHT_ORDER[0])
@@ -122,6 +124,35 @@ export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
     },
     [username, repo]
   )
+
+  // Show a saved analysis on opening its tab, without spending anything.
+  useEffect(() => {
+    if (results[active]) return
+    const kind = active
+    setResults((prev) => ({ ...prev, [kind]: { loading: true } }))
+
+    const settle = (found: Partial<InsightState>) =>
+      setResults((prev) =>
+        // Only the lookup's own placeholder is replaced, never a run started meanwhile.
+        prev[kind]?.loading && !prev[kind]?.startedAt ? { ...prev, [kind]: { loading: false, ...found } } : prev
+      )
+
+    fetch("/api/insights", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, repo, kind, cache_only: true }),
+    })
+      .then((response) => response.json())
+      .then((payload) =>
+        settle(
+          payload.success && payload.data?.markdown
+            ? { markdown: payload.data.markdown, cached: true, truncated: payload.usage?.truncated ?? false }
+            : {}
+        )
+      )
+      // No saved analysis to show; the visitor can still run one.
+      .catch(() => settle({}))
+  }, [active, results, username, repo])
 
   return (
     <div className="flex h-full min-h-0 flex-col">

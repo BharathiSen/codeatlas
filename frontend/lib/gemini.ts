@@ -43,6 +43,14 @@ const GROQ_MAX_REQUEST_TOKENS = Number(process.env.GROQ_MAX_REQUEST_TOKENS ?? 8_
 /** Below this much room for the answer, Groq is not worth a request. */
 const GROQ_MIN_ANSWER_TOKENS = 1_024;
 
+export type Provider = 'groq' | 'gemini';
+
+/** Which provider and model produced an answer. */
+export interface AnsweredBy {
+  provider: Provider;
+  model: string;
+}
+
 export interface GenerationOptions {
   /** Defaults to the conversational setting. Analyses use a lower value. */
   temperature?: number;
@@ -55,6 +63,8 @@ export interface GenerationOptions {
   stallTimeoutMs?: number;
   /** After this long, a streamed answer starts no new attempts. */
   deadlineMs?: number;
+  /** Told which attempt answered; again if a mid-answer failure is regenerated elsewhere. */
+  onAnswer?: (answeredBy: AnsweredBy) => void;
 }
 
 /**
@@ -75,6 +85,8 @@ function messageOf(error: unknown): string {
 /** One provider, key and model: everything failover needs to try it. */
 interface Attempt {
   label: string;
+  provider: Provider;
+  model: string;
   /** The answer's text as it arrives. Stops the request when `signal` aborts. */
   stream(prompt: string, options: GenerationOptions, signal: AbortSignal): AsyncIterable<string>;
   generate(prompt: string, options: GenerationOptions): Promise<string>;
@@ -83,6 +95,8 @@ interface Attempt {
 function geminiAttempt(label: string, client: GoogleGenerativeAI, model: string): Attempt {
   return {
     label,
+    provider: 'gemini',
+    model,
     async *stream(prompt, options, signal) {
       const opening = client
         .getGenerativeModel({ model })
@@ -132,6 +146,8 @@ async function groqFetch(key: string, body: string, signal?: AbortSignal): Promi
 function groqAttempt(key: string): Attempt {
   return {
     label: `Groq ${GROQ_MODEL}`,
+    provider: 'groq',
+    model: GROQ_MODEL,
     async *stream(prompt, options, signal) {
       const response = await groqFetch(key, groqRequest(prompt, options, true), signal);
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
@@ -182,7 +198,7 @@ function attempts(): Attempt[] {
  */
 async function withFailover<T>(
   start: (attempt: Attempt) => Promise<T>,
-  { retryDelayMs = 1_500 }: GenerationOptions,
+  { retryDelayMs = 1_500, onAnswer }: GenerationOptions,
   deadline = Infinity
 ): Promise<T> {
   const failures: string[] = [];
@@ -193,6 +209,7 @@ async function withFailover<T>(
       try {
         const result = await start(attempt);
         logger.info(`Generating with ${attempt.label}`, { prefix: 'Gemini' });
+        onAnswer?.({ provider: attempt.provider, model: attempt.model });
         return result;
       } catch (error) {
         const message = messageOf(error);

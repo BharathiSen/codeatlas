@@ -1,7 +1,7 @@
 "use client"
 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
-import { Suspense, useState } from "react"
+import { Suspense, useState, useSyncExternalStore } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { FolderTree, Home, MessageSquare, Sparkles } from "lucide-react"
@@ -46,8 +46,27 @@ function ViewerSkeleton() {
     )
 }
 
+/** Tailwind's `lg`: the width from which the three resizable panes are shown. */
+const DESKTOP_QUERY = "(min-width: 1024px)"
+
+function subscribeToWidth(onChange: () => void) {
+    const query = window.matchMedia(DESKTOP_QUERY)
+    query.addEventListener("change", onChange)
+    return () => query.removeEventListener("change", onChange)
+}
+
+/**
+ * Whether the desktop layout applies. The server cannot know, so it renders the
+ * desktop layout and a phone switches right after hydration; the CSS classes on
+ * each layout keep a phone from showing the desktop one meanwhile.
+ */
+function useIsDesktop(): boolean {
+    return useSyncExternalStore(subscribeToWidth, () => window.matchMedia(DESKTOP_QUERY).matches, () => true)
+}
+
 export default function RepoLayout({ repoData, username, repo, accountControl }: RepoLayoutProps) {
     const searchParams = useSearchParams()
+    const isDesktop = useIsDesktop()
     const [isLeftCollapsed, setIsLeftCollapsed] = useState(false)
     const [centreMode, setCentreMode] = useState<CentreMode>("files")
     /*
@@ -105,10 +124,23 @@ export default function RepoLayout({ repoData, username, repo, accountControl }:
         <div className="h-screen overflow-hidden bg-background font-sans text-foreground">
             <RepoAnalyzer username={username} repo={repo} />
 
-            {/* Desktop: three resizable panes. */}
+            {/*
+              * Only the layout that fits is rendered. Both used to be, one hidden by
+              * CSS, which ran a second chat and Insights panel unseen: duplicate
+              * requests, and two chats writing the same saved conversation.
+              */}
+            {isDesktop ? (
+            /*
+              * Desktop: three resizable panes. Fixed ids: left to itself the library
+              * names them with useId, and a page whose server ids differ from the
+              * browser's (seen once on the live site) throws "No group found for id"
+              * and takes the whole workspace down.
+              */
             <div className="hidden h-full lg:block">
-                <ResizablePanelGroup direction="horizontal" className="h-full w-full rounded-lg border-border">
+                <ResizablePanelGroup id="workspace" direction="horizontal" className="h-full w-full rounded-lg border-border">
                     <ResizablePanel
+                        id="workspace-explorer"
+                        order={1}
                         defaultSize={20}
                         minSize={15}
                         maxSize={30}
@@ -122,27 +154,27 @@ export default function RepoLayout({ repoData, username, repo, accountControl }:
                         </div>
                     </ResizablePanel>
 
-                    <ResizableHandle withHandle />
+                    <ResizableHandle id="workspace-handle-explorer" withHandle />
 
-                    <ResizablePanel defaultSize={50} minSize={30}>
+                    <ResizablePanel id="workspace-centre" order={2} defaultSize={50} minSize={30}>
                         <div className="relative z-10 flex h-full min-w-0 flex-col border-r border-border">
                             {centre}
                         </div>
                     </ResizablePanel>
 
-                    <ResizableHandle withHandle />
+                    <ResizableHandle id="workspace-handle-chat" withHandle />
 
-                    <ResizablePanel defaultSize={30} minSize={20} maxSize={50} collapsible>
+                    <ResizablePanel id="workspace-chat" order={3} defaultSize={30} minSize={20} maxSize={50} collapsible>
                         <div className="flex h-full min-w-0 flex-col">{assistant}</div>
                     </ResizablePanel>
                 </ResizablePanelGroup>
             </div>
-
-            {/*
+            ) : (
+            /*
              * Below lg: one pane at a time with a bottom switcher. Three resizable
              * columns are unusable on a phone, and hiding two of them entirely
              * would remove half the product.
-             */}
+             */
             <div className="flex h-full flex-col lg:hidden">
                 {/* Which repository this is, and the way home — the explorer header that says so is a pane away. */}
                 <header className="flex flex-none items-center gap-2 border-b border-border px-4 py-2.5 font-mono text-sm">
@@ -186,6 +218,7 @@ export default function RepoLayout({ repoData, username, repo, accountControl }:
                     ))}
                 </nav>
             </div>
+            )}
         </div>
     )
 }

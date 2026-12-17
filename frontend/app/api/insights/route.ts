@@ -5,6 +5,7 @@ import { RedisCacheManager } from '@/lib/redis-cache-manager';
 import { describeGenerationFailure, generateWithFallback } from '@/lib/gemini';
 import { quotaExhaustedRefusal, RateLimiter, type RateLimitInfo } from '@/lib/rate-limiter';
 import { getQuotaSubject } from '@/lib/auth';
+import { forwardedSubject } from '@/lib/internal-call';
 import { apiError, apiSuccess, ErrorCode, isValidRepoSegment } from '@/lib/api-response';
 import {
   applyTokenBudget,
@@ -46,6 +47,14 @@ function contentDigest(content: string): string {
 const INSIGHT_MAX_OUTPUT_TOKENS = 4096;
 
 /**
+ * How long a saved analysis lives, renewed each time it is viewed. Longer than
+ * the repository cache on purpose: the key carries the content digest, so a
+ * changed repository is a miss however long the entry lives. Eight days outlasts
+ * the daily pre-run of the example repositories with room for a missed run.
+ */
+const INSIGHT_TTL_SECONDS = 8 * 24 * 60 * 60;
+
+/**
  * Lower than the assistant's 0.8. These outputs are structural claims about a
  * codebase, where invention is the main failure mode and variety has no value.
  */
@@ -69,14 +78,15 @@ function refuseForQuota(rateLimit: RateLimitInfo, subject: string) {
 
 async function handlePost(req: NextRequest) {
   try {
-    // Signed-in users get their own budget; anonymous callers share one by address.
-    const quotaSubject = await getQuotaSubject(req);
+    // Signed-in users get their own budget; anonymous callers share one by
+    // address; the daily pre-run of the examples names its own (internal-call).
+    const quotaSubject = forwardedSubject(req) ?? (await getQuotaSubject(req));
 
-    // Read-only; the slot itself is reserved just before generation.
-    const rateLimitCheck = await RateLimiter.check(quotaSubject);
-    if (!rateLimitCheck.allowed) return refuseForQuota(rateLimitCheck, quotaSubject);
-
-    const { username, repo, kind, force_refresh = false } = await req.json();
+    /*
+     * `cache_only` asks whether a saved analysis exists, and never generates.
+     * The panel asks on opening a tab, so a pre-run analysis shows at once.
+     */
+    const { username, repo, kind, force_refresh = false, cache_only = false } = await req.json();
 
     if (!username || !repo || !kind) {
       return apiError(
@@ -109,6 +119,7 @@ async function handlePost(req: NextRequest) {
     // together, and the 409 below tells the caller exactly how to recover.
     const repoData = await RedisCacheManager.getFromCache(username, repo);
     if (!repoData?.tree || !repoData?.content) {
+      if (cache_only) return apiSuccess({ kind: insightKind, markdown: null }, { cached: false });
       return apiError(
         ErrorCode.REPO_NOT_FOUND,
         'This repository has not been ingested yet. Open it from the landing page first.',
@@ -126,13 +137,15 @@ async function handlePost(req: NextRequest) {
 
     // An analysis over an unchanged repository is deterministic enough to reuse,
     // and it is the most expensive thing this product does. Serve it from cache
-    // without consuming quota.
+    // without consuming quota — or even checking it: reading costs nothing.
     if (!force_refresh) {
       const cached = await RedisCacheManager.getRaw(cacheKey);
       if (cached) {
         try {
           const parsed: CachedInsight = JSON.parse(cached);
           logger.info(`Insight cache hit: ${insightKind} for ${repoKey}`, { prefix: 'Insights' });
+          // Viewed, so kept: an analysis people open does not lapse between pre-runs.
+          await RedisCacheManager.saveRaw(cacheKey, cached, INSIGHT_TTL_SECONDS);
           return apiSuccess(
             { kind: insightKind, markdown: parsed.markdown },
             { cached: true, usage: { truncated: parsed.truncated } }
@@ -143,6 +156,12 @@ async function handlePost(req: NextRequest) {
         }
       }
     }
+
+    if (cache_only) return apiSuccess({ kind: insightKind, markdown: null }, { cached: false });
+
+    // Read-only; the slot itself is reserved just before generation.
+    const rateLimitCheck = await RateLimiter.check(quotaSubject);
+    if (!rateLimitCheck.allowed) return refuseForQuota(rateLimitCheck, quotaSubject);
 
     const instruction = buildInsightInstruction(insightKind);
 
@@ -195,7 +214,7 @@ ${instruction}`;
     });
 
     const record: CachedInsight = { markdown, truncated: budget.truncated };
-    await RedisCacheManager.saveRaw(cacheKey, JSON.stringify(record));
+    await RedisCacheManager.saveRaw(cacheKey, JSON.stringify(record), INSIGHT_TTL_SECONDS);
 
     return apiSuccess(
       { kind: insightKind, markdown },

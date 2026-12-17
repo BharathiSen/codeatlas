@@ -39,7 +39,7 @@ CodeAtlas ingests the **entire** repository, parses it with tree-sitter so retri
                  (whole)    (AST)    (vector)   (hybrid)   (grounded)
 ```
 
-- **Grounded, not recalled.** Every answer reports whether retrieval was used and cites paths and line ranges that open in the viewer.
+- **Grounded, not recalled.** Every answer reports whether retrieval was used, lists the excerpts it was built from, and cites paths and line ranges that open in the viewer.
 - **Whole-system by default.** The unit of understanding is the repository, not the file.
 - **Degrades instead of failing.** No vector store → whole-repository context. No database → conversations stop saving, everything else works.
 
@@ -69,14 +69,14 @@ Retrieval sends **95–98% fewer prompt tokens** than whole-repository context (
 | **AST-aware chunking** | tree-sitter across 12 languages; one chunk per definition, large classes split into methods, every line covered |
 | **Hybrid retrieval** | Dense vectors + BM25 sparse vectors over code-aware tokens, fused with Reciprocal Rank Fusion (k=60) |
 | **Incremental indexing** | Per-file SHA — unchanged files are never re-embedded, stale vectors are deleted |
-| **Grounded assistant** | Streams answers, cites real paths, draws Mermaid diagrams; chat survives a reload |
-| **Six repository analyses** | Architecture, Modules, API surface, Dependencies, Onboarding, Health |
+| **Grounded assistant** | Streams answers, cites real paths, draws Mermaid diagrams; each answer opens into the excerpts it used and names the model that wrote it; chat survives a reload |
+| **Six repository analyses** | Architecture, Modules, API surface, Dependencies, Onboarding, Health — pre-run daily for the four example repositories, so they open instantly and free |
 | **Three-pane workspace** | Explorer / viewer / assistant; code, Markdown, notebooks and PDFs render in place |
 | **Tiered quota** | 20 AI requests/day anonymous, 100 signed in with GitHub (one-hour sessions, account picker) — atomic in Redis, **fails closed** |
-| **Model failover** | Primary key → secondary key → fallback model, with a plain-language reason when all fail |
+| **Two providers, failover** | Groq (`gpt-oss-120b`) answers first — first words in ~0.5 s, a full answer in ~2.5 s — then Gemini: primary key → secondary key → fallback model. An answer that dies mid-stream is regenerated; a plain-language reason when all fail |
 | **Caching** | Repository data cached 6 h; a repeated question costs no model call and no quota |
 | **Saved conversations** | Postgres, per user, ownership enforced in-query (optional) |
-| **Observability** | One request id on every response and log line; daily answer metrics on `/stats` |
+| **Observability** | One request id on every response and log line; daily answer metrics on `/stats`, including which provider answered and how fast |
 | **MCP server** | Repository search for Claude Code, Claude Desktop or Cursor |
 
 ---
@@ -92,12 +92,13 @@ Retrieval sends **95–98% fewer prompt tokens** than whole-repository context (
 - `/ingest/`, `/index/` and `/search/` spend money, so they require an `x-service-token` shared secret.
 - The quota **fails closed**: if Redis is unreachable, requests get `503 quota_unavailable` rather than unbounded spend on a paid API.
 - Answer caching excludes follow-ups and file-scoped questions — a confidently wrong cached answer costs more than the call it saves.
+- Generation goes to **Groq first, Gemini as the backup**. Google's keys and models share one provider's capacity, so when it is overloaded they fail together; a second provider does not. Measured on the same ~6,000-token question: Groq 0.4–0.8 s to first words, Gemini 2.3–9.6 s.
 
 ---
 
 ## Quickstart
 
-**You'll need:** Node 20+ with pnpm · Python 3.10+ · Redis · a [Gemini API key](https://aistudio.google.com/app/apikey) · a GitHub PAT (**classic, no scopes** — only for the higher rate limit).
+**You'll need:** Node 20+ with pnpm · Python 3.10+ · Redis · a [Gemini API key](https://aistudio.google.com/app/apikey) (a free [Groq key](https://console.groq.com/keys) is optional and makes answers faster) · a GitHub PAT (**classic, no scopes** — only for the higher rate limit).
 
 ```bash
 cd frontend && pnpm install && cd ..
@@ -169,7 +170,7 @@ For Claude Desktop or Cursor, put the same command in the client's `mcpServers.c
 ## Tests
 
 ```bash
-cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 244 unit tests
+cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 255 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test          # 11, needs a real Postgres
 cd backend  && python -m pytest -q                        # 65 unit tests
 cd backend  && python -m eval.run_eval --real --ablate    # retrieval benchmark
@@ -198,6 +199,7 @@ render.yaml    Render Blueprint for the backend
 - **Indexing has no queue or retry.** A half-built index is never searched; a failed run waits for the next visit.
 - **Daily counters, not full observability** — no tracing, alerting or error reporting.
 - **Free-tier hosting.** The first request after a long idle spell can take up to a minute.
+- **Groq's free tier is small** — about one answer a minute and 100 a day. Past that, Gemini answers at its own speed (~6 s typical).
 
 Not built, and not claimed: reranking (measured worse) · agents · knowledge graphs · PR review · multi-repository search.
 
@@ -205,8 +207,8 @@ Not built, and not claimed: reranking (measured worse) · agents · knowledge gr
 
 ## Built here vs inherited
 
-CodeAtlas began as a fork of an open-source project. **Inherited:** the Next.js workspace shell, the three-pane layout idea, `gitingest`-based ingestion and the original Gemini call. **Built here:** the entire retrieval service (AST chunking, hybrid search, incremental indexing), both evaluation harnesses and the benchmark, auth and tiered quotas, conversation persistence, caching, failover, the error envelope, request correlation, metrics, the MCP server, the design system and every test.
+CodeAtlas began as a fork of an open-source project. **Inherited:** the Next.js workspace shell, the three-pane layout idea, `gitingest`-based ingestion and the original Gemini call. **Built here:** the entire retrieval service (AST chunking, hybrid search, incremental indexing), both evaluation harnesses and the benchmark, auth and tiered quotas, conversation persistence, caching, two-provider failover, the error envelope, request correlation, metrics, the MCP server, the design system and every test.
 
 ## License
 
-MIT · Built with [Next.js](https://nextjs.org/), [shadcn/ui](https://ui.shadcn.com/), [tree-sitter](https://tree-sitter.github.io/tree-sitter/), [Qdrant](https://qdrant.tech/), [Drizzle ORM](https://orm.drizzle.team/), [gitingest](https://github.com/cyclotruc/gitingest) and [Google Gemini](https://deepmind.google/technologies/gemini/).
+MIT · Built with [Next.js](https://nextjs.org/), [shadcn/ui](https://ui.shadcn.com/), [tree-sitter](https://tree-sitter.github.io/tree-sitter/), [Qdrant](https://qdrant.tech/), [Drizzle ORM](https://orm.drizzle.team/), [gitingest](https://github.com/cyclotruc/gitingest), [Groq](https://groq.com/) and [Google Gemini](https://deepmind.google/technologies/gemini/).

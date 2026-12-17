@@ -2,7 +2,7 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import { SiteShell } from "@/components/site/site-shell"
 import { CtaBand } from "@/components/site/cta-band"
-import { FALLBACK_REASONS, readDailyStats, type DayStats, type Percentiles } from "@/lib/metrics"
+import { FALLBACK_REASONS, PROVIDERS, readDailyStats, type DayStats, type Percentiles } from "@/lib/metrics"
 
 export const metadata: Metadata = {
   title: "Stats - CodeAtlas",
@@ -64,6 +64,45 @@ function Stages({ total }: { total: DayStats }) {
               <td className="whitespace-nowrap px-4 py-2 text-right font-mono">{seconds(value.p95Ms)}</td>
             </tr>
           ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+const PROVIDER_LABELS: Record<(typeof PROVIDERS)[number], string> = {
+  groq: "Groq",
+  gemini: "Gemini",
+}
+
+/**
+ * Who generated the answers, and how fast each was. Groq is asked first and
+ * Gemini takes over when it refuses, so this is the evidence for that order.
+ */
+function Providers({ total }: { total: DayStats }) {
+  return (
+    <div className="overflow-x-auto rounded-xl border border-border">
+      <table className="w-full whitespace-nowrap text-left text-[13px]">
+        <thead>
+          <tr className="text-muted-foreground">
+            <th className="px-4 py-2 font-medium">Answered by</th>
+            <th className="px-4 py-2 text-right font-medium">Answers</th>
+            <th className="px-4 py-2 text-right font-medium">First words p50</th>
+            <th className="px-4 py-2 text-right font-medium">Complete p50</th>
+          </tr>
+        </thead>
+        <tbody className="font-mono">
+          {PROVIDERS.map((provider) => {
+            const stats = total.providers[provider]
+            return (
+              <tr key={provider} className="border-t border-border text-muted-foreground">
+                <td className="px-4 py-2 font-sans text-foreground">{PROVIDER_LABELS[provider]}</td>
+                <td className="px-4 py-2 text-right">{stats.answers}</td>
+                <td className="px-4 py-2 text-right">{seconds(stats.firstToken.p50Ms)}</td>
+                <td className="px-4 py-2 text-right">{seconds(stats.p50Ms)}</td>
+              </tr>
+            )
+          })}
         </tbody>
       </table>
     </div>
@@ -195,12 +234,14 @@ export default async function StatsPage() {
                 />
               </div>
             </div>
+            <Providers total={total} />
             <Week days={stats.days} />
             <p className="m-0 text-xs text-muted-foreground">
               Latency is measured from request to complete answer, including model time; cache hits
               are counted in it but have no stages. Token counts are local estimates (about four
               characters a token), and the whole-repository figure is capped at the prompt budget,
-              because that is what the fallback would send. Counters are kept for a week and are
+              because that is what the fallback would send. Which model answered is counted from
+              17 December 2026, and not for cache hits. Counters are kept for a week and are
               best-effort: a metrics outage never delays an answer.
             </p>
           </>

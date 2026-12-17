@@ -13,10 +13,12 @@ import {
   Code,
   Lightbulb,
   Package,
+  ChevronRight,
 } from "lucide-react"
 import { useSearchParams } from "next/navigation"
-import { Markdown } from "@/components/markdown"
-import type { RetrievalReportedReason } from "@/lib/retrieval"
+import { CitationLink, Markdown } from "@/components/markdown"
+import type { RetrievalReportedReason, RetrievalSource } from "@/lib/retrieval"
+import type { AnsweredBy, Provider } from "@/lib/gemini"
 import Image from "next/image"
 
 import { useGithubStars } from "@/hooks/useGithubStars"
@@ -51,9 +53,14 @@ interface AiAssistantProps {
 interface Grounding {
   used: boolean
   chunks?: number
+  /** The excerpts themselves; absent on answers saved before they were sent. */
+  sources?: RetrievalSource[]
   reason?: RetrievalReportedReason
   cached?: boolean
+  answeredBy?: AnsweredBy
 }
+
+const PROVIDER_LABELS: Record<Provider, string> = { groq: "Groq", gemini: "Gemini" }
 
 interface Message {
   role: "user" | "assistant"
@@ -68,14 +75,51 @@ interface Message {
  * response since D-44, but only logs read it — a visitor could not tell an answer
  * built from retrieved excerpts from one built from the whole repository.
  */
-function describeGrounding({ used, chunks, reason, cached }: Grounding): string {
+function describeGrounding({ used, chunks, reason, cached, answeredBy }: Grounding): string {
   let source: string
   if (used) source = `Grounded in ${chunks ?? 0} retrieved excerpt${chunks === 1 ? "" : "s"}`
   else if (reason === "file_scoped") source = "Answered from the open file"
   else if (reason === "no_matches") source = "Whole-repository context · index not ready yet"
   else if (reason === "unavailable") source = "Whole-repository context · retrieval offline"
   else source = "Whole-repository context"
+  if (answeredBy) source += ` · ${PROVIDER_LABELS[answeredBy.provider]}`
   return cached ? `${source} · cached answer` : source
+}
+
+/**
+ * The provenance line, which opens into the excerpts the answer was built from:
+ * each one a link to those lines in the viewer. Retrieval is the core of the
+ * product, and until now it was a number nobody could check.
+ */
+function GroundingNote({ grounding, username, repo }: { grounding: Grounding; username: string; repo: string }) {
+  const label = describeGrounding(grounding)
+  const sources = grounding.sources ?? []
+  if (sources.length === 0) {
+    return <span className="mt-1 px-1 font-mono text-[10px] text-muted-foreground">{label}</span>
+  }
+  return (
+    <details className="group mt-1 w-full min-w-0 px-1 font-mono text-[10px] text-muted-foreground">
+      <summary className="flex cursor-pointer select-none list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <ChevronRight className="h-3 w-3 flex-none transition-transform group-open:rotate-90" aria-hidden="true" />
+        {label}
+      </summary>
+      <ol className="mt-1.5 space-y-1 border-l border-border pl-3">
+        {sources.map((source, i) => (
+          <li key={`${source.path}:${source.startLine}`} className="flex min-w-0 items-baseline gap-2">
+            <span className="flex-none text-faint">{i + 1}</span>
+            <CitationLink
+              href={`/${username}/${repo}?file=${encodeURIComponent(source.path)}&lines=${source.startLine}-${source.endLine}`}
+              title={`Open ${source.path}, lines ${source.startLine}–${source.endLine}`}
+              className="min-w-0 truncate text-primary"
+            >
+              {source.path}:{source.startLine}-{source.endLine}
+            </CitationLink>
+            {source.symbol && <span className="min-w-0 truncate text-faint">{source.symbol}</span>}
+          </li>
+        ))}
+      </ol>
+    </details>
+  )
 }
 
 interface QuickPromptButtonProps {
@@ -319,7 +363,11 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
             // visitors and deployments without a database.
             if (event.conversationId) setConversationId(event.conversationId)
             if (event.usage?.retrieval) {
-              const grounding: Grounding = { ...event.usage.retrieval, cached: event.cached === true }
+              const grounding: Grounding = {
+                ...event.usage.retrieval,
+                cached: event.cached === true,
+                answeredBy: event.usage.answeredBy,
+              }
               setMessages((prev) => {
                 const next = [...prev]
                 next[next.length - 1] = { ...next[next.length - 1], grounding }
@@ -623,11 +671,7 @@ const ChatMessage = memo(function ChatMessage({
           {/* The first block's own top margin would add to the bubble's padding. */}
           <Markdown fileLinks={{ username, repo }} className="[&>:first-child]:mt-0">{message.content}</Markdown>
         </div>
-        {message.grounding && (
-          <span className="mt-1 px-1 font-mono text-[10px] text-muted-foreground">
-            {describeGrounding(message.grounding)}
-          </span>
-        )}
+        {message.grounding && <GroundingNote grounding={message.grounding} username={username} repo={repo} />}
       </div>
     </div>
   )

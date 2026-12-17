@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { RetrievalReportedReason } from '@/lib/retrieval';
+import type { RetrievalReportedReason, RetrievalSource } from '@/lib/retrieval';
+import type { AnsweredBy } from '@/lib/gemini';
 
 /**
  * Answer-level cache.
@@ -47,7 +48,9 @@ export interface CachedAnswer {
     // `reason` is present exactly when `used` is false, and is replayed
     // verbatim on a cache hit so a cached answer reports the same provenance
     // the live one did.
-    retrieval: { used: boolean; chunks?: number; reason?: RetrievalReportedReason };
+    retrieval: { used: boolean; chunks?: number; sources?: RetrievalSource[]; reason?: RetrievalReportedReason };
+    /** Absent on answers cached before it was recorded. */
+    answeredBy?: AnsweredBy;
   };
 }
 

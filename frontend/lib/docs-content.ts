@@ -212,7 +212,7 @@ export const DOC_SECTIONS: DocSection[] = [
       { kind: "h3", text: "POST /api/gemini" },
       {
         kind: "p",
-        text: "The answering endpoint. Accepts { username, repo, query, filePath?, fetchOnlyCurrentFile?, history?, stream?, conversationId? } and returns { success, response, cached, rateLimit, usage, conversationId }. usage.retrieval is { used: true, chunks } or { used: false, reason }. With stream: true the response is NDJSON chunk events followed by a done event. Responds 429 when the daily quota is exhausted and 503 quota_unavailable when the quota store is unreachable — it fails closed.",
+        text: "The answering endpoint. Accepts { username, repo, query, filePath?, fetchOnlyCurrentFile?, history?, stream?, conversationId? } and returns { success, response, cached, rateLimit, usage, conversationId }. usage.retrieval is { used: true, chunks, sources } — sources lists each excerpt's path, symbol and line range — or { used: false, reason }; usage.answeredBy names the provider and model that generated the answer. With stream: true the response is NDJSON chunk events followed by a done event. Responds 429 when the daily quota is exhausted and 503 quota_unavailable when the quota store is unreachable — it fails closed.",
       },
       { kind: "h3", text: "GET /api/index-status" },
       {
