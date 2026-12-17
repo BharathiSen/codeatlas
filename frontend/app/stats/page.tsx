@@ -80,6 +80,15 @@ const PROVIDER_LABELS: Record<(typeof PROVIDERS)[number], string> = {
  * Gemini takes over when it refuses, so this is the evidence for that order.
  */
 function Providers({ total }: { total: DayStats }) {
+  // Answers from before providers were counted have none; zeros beside them read as broken.
+  if (PROVIDERS.every((provider) => total.providers[provider].answers === 0)) {
+    return (
+      <p className="m-0 rounded-xl border border-border px-4 py-3 text-[13px] text-muted-foreground">
+        <span className="text-foreground">Answered by</span> — which model wrote each answer is
+        counted from 17 December 2026; no new answers have been counted yet.
+      </p>
+    )
+  }
   return (
     <div className="overflow-x-auto rounded-xl border border-border">
       <table className="w-full whitespace-nowrap text-left text-[13px]">
@@ -241,7 +250,7 @@ export default async function StatsPage() {
               are counted in it but have no stages. Token counts are local estimates (about four
               characters a token), and the whole-repository figure is capped at the prompt budget,
               because that is what the fallback would send. Which model answered is counted from
-              17 December 2026, and not for cache hits. Counters are kept for a week and are
+              17 December 2026, and not for cache hits, so its total can be below the answer count. Counters are kept for a week and are
               best-effort: a metrics outage never delays an answer.
             </p>
           </>

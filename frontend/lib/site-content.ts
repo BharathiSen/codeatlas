@@ -1,4 +1,29 @@
 /**
+ * Retrieval quality as measured by `python -m eval.run_eval --real --ablate`:
+ * 52 labelled questions over pallets/click and expressjs/express at pinned
+ * commits, local bge-small embeddings. Each row adds one change to the row above.
+ * Re-run the eval before editing a number here (D-53).
+ */
+export const RETRIEVAL_BENCHMARK = {
+  questions: 52,
+  repos: ["pallets/click", "expressjs/express"],
+  steps: [
+    { label: "Before — top-level chunks, keyword filter", recall1: 42.3, recall5: 67.3, mrr: 0.517 },
+    { label: "Every line indexed, classes split into methods", recall1: 63.5, recall5: 90.4, mrr: 0.736 },
+    { label: "BM25 sparse vectors replace the keyword filter", recall1: 73.1, recall5: 94.2, mrr: 0.815 },
+    { label: "At most two chunks per file ahead of others", recall1: 73.1, recall5: 98.1, mrr: 0.824 },
+  ],
+  arms: [
+    { label: "Dense only", recall1: 73.1, recall5: 94.2, mrr: 0.801 },
+    { label: "BM25 only", recall1: 53.8, recall5: 94.2, mrr: 0.707 },
+    { label: "Hybrid (RRF)", recall1: 73.1, recall5: 98.1, mrr: 0.824 },
+  ],
+}
+
+/** The pipeline's final recall@5, quoted in the site's copy. */
+export const HEADLINE_RECALL5 = RETRIEVAL_BENCHMARK.steps[RETRIEVAL_BENCHMARK.steps.length - 1].recall5
+
+/**
  * Structured content for the marketing surfaces.
  *
  * Every landing/features section renders from these arrays so the JSX stays a
@@ -54,7 +79,7 @@ export const TRUST_ITEMS: { icon: string; title: string; note: string }[] = [
 export const MORE_PAGES: {
   title: string
   desc: string
-  preview: "chat" | "graph" | "tree" | "meter" | "diagram"
+  preview: "chat" | "graph" | "tree" | "sources" | "diagram"
   /** Query appended to the example workspace's URL. */
   query?: string
 }[] = [
@@ -80,9 +105,9 @@ export const MORE_PAGES: {
     query: "?file=lib%2Findex.js",
   },
   {
-    title: "Usage & Limits",
-    desc: "Your remaining daily requests, always visible in the workspace header.",
-    preview: "meter",
+    title: "Sources",
+    desc: "Every answer opens into the excerpts it was built from: file, lines and function.",
+    preview: "sources",
   },
 ]
 
@@ -90,9 +115,9 @@ export const MORE_PAGES: {
 export const PLATFORM_POINTS: { id: string; title: string; icon: string; body: string }[] = [
   {
     id: "grounded",
-    title: "Answers grounded in the whole repo",
+    title: "Indexed whole, answered precisely",
     icon: "target",
-    body: "The full tree and file contents are ingested in one pass, so answers reason about the system rather than the file you happen to have open.",
+    body: `The whole repository is parsed into functions and indexed once. Each question retrieves the ones that answer it — ${HEADLINE_RECALL5}% recall@5 on a ${RETRIEVAL_BENCHMARK.questions}-question benchmark — and every answer lists them.`,
   },
   {
     id: "more-than-source",
@@ -107,10 +132,10 @@ export const PLATFORM_POINTS: { id: string; title: string; icon: string; body: s
     body: "A repository is ingested once and cached, so returning to it opens immediately instead of re-cloning.",
   },
   {
-    id: "bounded",
-    title: "Bounded, visible usage",
+    id: "fallback",
+    title: "Fast, with a fallback",
     icon: "gauge",
-    body: "A daily request budget sits in the workspace header — 20 a day anonymous, 100 signed in — and a repeated question costs nothing.",
+    body: "Groq answers first; when it is busy, Gemini takes over, even mid-answer. Limits — 20 requests a day anonymous, 100 signed in — are enforced on the server, and a repeated question costs nothing.",
   },
 ]
 
@@ -169,9 +194,9 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
   {
     tag: "01 — Understanding",
     title: "Grounded comprehension",
-    desc: "Answers and summaries are built from the whole repository, not a single prompt or open file.",
+    desc: "Answers come from the parts of the repository that matter, found by retrieval over all of it; analyses read the whole thing.",
     items: [
-      { title: "Answers grounded in the whole repository", desc: "Every response draws on the full indexed tree and file contents." },
+      { title: "Answers grounded in retrieved source", desc: "Each answer is built from the functions retrieval finds across the whole repository, and lists them." },
       { title: "Architecture summaries", desc: "A generated overview of how the system is structured, in plain language." },
       { title: "File-scoped explanations", desc: "Select any file and ask about it without losing the surrounding context." },
       { title: "Length-calibrated responses", desc: "Overviews stay short; technical questions get the depth they need." },
@@ -200,32 +225,11 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
   {
     tag: "04 — Operations",
     title: "Predictable and bounded",
-    desc: "The workspace stays fast and the cost stays visible.",
+    desc: "The workspace stays fast, and limits are enforced on the server.",
     items: [
       { title: "Warm repository cache", desc: "Ingestion happens once; repeat visits open from cache immediately." },
-      { title: "Visible request budget", desc: "A daily quota shown live in the workspace, with a fallback key behind it." },
+      { title: "Two-provider failover", desc: "Groq answers first and Gemini takes over when it is busy, so one provider's outage is not yours." },
     ],
   },
 ]
 
-/**
- * Retrieval quality as measured by `python -m eval.run_eval --real --ablate`:
- * 52 labelled questions over pallets/click and expressjs/express at pinned
- * commits, local bge-small embeddings. Each row adds one change to the row above.
- * Re-run the eval before editing a number here (D-53).
- */
-export const RETRIEVAL_BENCHMARK = {
-  questions: 52,
-  repos: ["pallets/click", "expressjs/express"],
-  steps: [
-    { label: "Before — top-level chunks, keyword filter", recall1: 42.3, recall5: 67.3, mrr: 0.517 },
-    { label: "Every line indexed, classes split into methods", recall1: 63.5, recall5: 90.4, mrr: 0.736 },
-    { label: "BM25 sparse vectors replace the keyword filter", recall1: 73.1, recall5: 94.2, mrr: 0.815 },
-    { label: "At most two chunks per file ahead of others", recall1: 73.1, recall5: 98.1, mrr: 0.824 },
-  ],
-  arms: [
-    { label: "Dense only", recall1: 73.1, recall5: 94.2, mrr: 0.801 },
-    { label: "BM25 only", recall1: 53.8, recall5: 94.2, mrr: 0.707 },
-    { label: "Hybrid (RRF)", recall1: 73.1, recall5: 98.1, mrr: 0.824 },
-  ],
-}

@@ -5,7 +5,7 @@ import { DOC_GROUPS, DOC_SECTIONS, type DocBlock } from "@/lib/docs-content"
 export const metadata: Metadata = {
   title: "Documentation - CodeAtlas",
   description:
-    "Install, configure and run CodeAtlas — the AI-powered Repository Intelligence Platform.",
+    "Install, configure and run CodeAtlas — retrieval-augmented answers over GitHub repositories.",
 }
 
 function DocBlockView({ block }: { block: DocBlock }) {

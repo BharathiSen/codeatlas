@@ -3,8 +3,14 @@
 
   <h1>CodeAtlas</h1>
 
-  <p><strong>An AI-powered Repository Intelligence Platform.</strong><br/>
+  <p><strong>A RAG system for GitHub repositories, with measured retrieval.</strong><br/>
   Read a whole codebase the way you'd read a map — not one file at a time.</p>
+
+  <p>
+    <strong>98.1% recall@5</strong> on a 52-question benchmark ·
+    <strong>95–98% fewer prompt tokens</strong> than whole-repository context ·
+    <strong>258 + 65 tests</strong>
+  </p>
 
   <p>
     <img alt="Next.js 15.5.31" src="https://img.shields.io/badge/Next.js-15.5.31-000?style=flat-square&logo=next.js" />
@@ -32,7 +38,7 @@
 
 Most AI coding tools answer one file at a time, so the questions that matter in an unfamiliar codebase — *how does this fit together, what breaks if I change this* — are the ones they answer worst.
 
-CodeAtlas ingests the **entire** repository, parses it with tree-sitter so retrieval units are whole functions, and answers from what it retrieves:
+CodeAtlas is retrieval-augmented generation (RAG) over code. It ingests the **entire** repository, parses it with tree-sitter so retrieval units are whole functions, embeds them into a vector database (Qdrant), and answers from what hybrid search (dense embeddings + BM25) retrieves:
 
 ```
   repository ──▶ ingest ──▶ chunk ──▶ embed ──▶ retrieve ──▶ answer
@@ -40,7 +46,7 @@ CodeAtlas ingests the **entire** repository, parses it with tree-sitter so retri
 ```
 
 - **Grounded, not recalled.** Every answer reports whether retrieval was used, lists the excerpts it was built from, and cites paths and line ranges that open in the viewer.
-- **Whole-system by default.** The unit of understanding is the repository, not the file.
+- **Whole-system by default.** Retrieval searches the whole repository, not the open file, and the six analyses read all of it.
 - **Degrades instead of failing.** No vector store → whole-repository context. No database → conversations stop saving, everything else works.
 
 ---
@@ -84,7 +90,7 @@ Retrieval sends **95–98% fewer prompt tokens** than whole-repository context (
 ## Architecture
 
 <div align="center">
-  <img src="docs/codeatlas-arch.png" alt="CodeAtlas architecture — browser clients, the Next.js API orchestration layer, the Python FastAPI retrieval service, Redis, PostgreSQL, Qdrant, and the GitHub and Gemini APIs" width="100%" />
+  <img src="docs/codeatlas-arch.png" alt="CodeAtlas architecture — ingestion and tree-sitter chunking into Qdrant; questions through the Next.js API, hybrid retrieval and Groq-then-Gemini generation to a grounded answer; the FastAPI retrieval service; scheduled GitHub Actions; Redis, PostgreSQL and Qdrant" width="100%" />
 </div>
 
 **Two services, three stores.** The Python service exists because parsing and embedding are Python-shaped (tree-sitter, Qdrant client, embedding libraries) and CPU-bound. Next.js owns orchestration — quota, caching, prompt budget, persistence — and never talks to Qdrant directly.
@@ -170,7 +176,7 @@ For Claude Desktop or Cursor, put the same command in the client's `mcpServers.c
 ## Tests
 
 ```bash
-cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 255 unit tests
+cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 258 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test          # 11, needs a real Postgres
 cd backend  && python -m pytest -q                        # 65 unit tests
 cd backend  && python -m eval.run_eval --real --ablate    # retrieval benchmark

@@ -71,19 +71,15 @@ function Preview({ kind }: { kind: (typeof MORE_PAGES)[number]["preview"] }) {
     )
   }
 
+  // "sources": the excerpt list an answer opens into.
   return (
     <div className={base} aria-hidden="true">
-      <div className="mb-1.5 flex items-baseline justify-between">
-        <span className="text-[9px] text-faint">Today</span>
-      </div>
-      <div className="mb-2 font-mono text-[11px] text-foreground">19 left · 20/day</div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-surface-raised">
-        <div className="h-full w-[95%] rounded-full bg-gradient-to-r from-[#8b5cf6] to-[#7c3aed]" />
-      </div>
-      <div className="mt-2 flex items-center gap-1.5">
-        <span className="h-1 w-1 rounded-full bg-primary" />
-        <span className="text-[9px] text-faint">100/day signed in</span>
-      </div>
+      <div className="mb-2 font-mono text-[9px] text-faint">Grounded in 3 excerpts · Groq</div>
+      <ol className="m-0 list-none space-y-1 border-l border-border p-0 pl-2 font-mono text-[10px]">
+        <li className="text-primary">lib/index.js:41-88</li>
+        <li className="text-primary">lib/index.js:1-40</li>
+        <li className="text-primary">README.md:1-30</li>
+      </ol>
     </div>
   )
 }

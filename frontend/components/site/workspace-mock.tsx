@@ -10,6 +10,7 @@ import {
   Webhook,
 } from "lucide-react"
 import { LogoMark } from "@/components/site/logo-mark"
+import { HEADLINE_RECALL5, RETRIEVAL_BENCHMARK } from "@/lib/site-content"
 
 /*
  * Every surface and figure below exists in the product. The repository is one of
@@ -101,13 +102,18 @@ export function WorkspaceMock() {
 
             <div className="w-full max-w-[210px] rounded-lg border border-border p-3">
               <div className="mb-1.5 flex items-baseline justify-between">
-                <span className="text-[11px] text-muted-foreground">Requests today</span>
+                <span className="text-[11px] text-muted-foreground">Retrieval recall@5</span>
               </div>
-              <div className="mb-1.5 font-mono text-[13px] text-foreground">1 / 20</div>
+              <div className="mb-1.5 font-mono text-[13px] text-foreground">{HEADLINE_RECALL5}%</div>
               <div className="h-1 overflow-hidden rounded-full bg-surface-raised">
-                <div className="h-full w-[5%] rounded-full bg-gradient-to-r from-[#8b5cf6] to-[#7c3aed]" />
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#8b5cf6] to-[#7c3aed]"
+                  style={{ width: `${HEADLINE_RECALL5}%` }}
+                />
               </div>
-              <div className="mt-1.5 font-mono text-[10px] text-faint">100/day when signed in</div>
+              <div className="mt-1.5 font-mono text-[10px] text-faint">
+                {RETRIEVAL_BENCHMARK.questions} labelled questions
+              </div>
             </div>
           </div>
 

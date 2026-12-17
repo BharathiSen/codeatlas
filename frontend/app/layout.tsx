@@ -65,27 +65,27 @@ const onVercel = process.env.VERCEL === "1"
 
 export const metadata: Metadata = {
   metadataBase: siteUrl(),
-  title: "CodeAtlas - AI-Powered Repository Intelligence Platform",
+  title: "CodeAtlas — RAG over GitHub repositories, with measured retrieval",
   description:
-    "CodeAtlas turns any repository into navigable intelligence — architecture, dependencies and code paths explained by AI.",
+    "Ask any public GitHub repository a question and get an answer grounded in its source: tree-sitter chunks, hybrid retrieval with 98.1% recall@5, and every excerpt one click away.",
   applicationName: "CodeAtlas",
   generator: "Next.js",
-  keywords: ["CodeAtlas", "repository intelligence", "code understanding", "AI code analysis", "codebase explorer"],
+  keywords: ["CodeAtlas", "RAG", "retrieval-augmented generation", "code search", "hybrid search", "vector database", "repository intelligence", "codebase explorer"],
   icons: {
     icon: "/logo.svg",
   },
   openGraph: {
-    title: "CodeAtlas - AI-Powered Repository Intelligence Platform",
+    title: "CodeAtlas — RAG over GitHub repositories, with measured retrieval",
     description:
-      "CodeAtlas turns any repository into navigable intelligence — architecture, dependencies and code paths explained by AI.",
+      "Ask any public GitHub repository a question and get an answer grounded in its source: tree-sitter chunks, hybrid retrieval with 98.1% recall@5, and every excerpt one click away.",
     siteName: "CodeAtlas",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
-    title: "CodeAtlas - AI-Powered Repository Intelligence Platform",
+    title: "CodeAtlas — RAG over GitHub repositories, with measured retrieval",
     description:
-      "CodeAtlas turns any repository into navigable intelligence — architecture, dependencies and code paths explained by AI.",
+      "Ask any public GitHub repository a question and get an answer grounded in its source: tree-sitter chunks, hybrid retrieval with 98.1% recall@5, and every excerpt one click away.",
   },
 }
 

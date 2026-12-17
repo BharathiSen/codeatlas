@@ -1,4 +1,6 @@
+import Link from "next/link"
 import { CommandBar } from "@/components/site/command-bar"
+import { HEADLINE_RECALL5, RETRIEVAL_BENCHMARK } from "@/lib/site-content"
 
 export function Hero() {
   return (
@@ -9,7 +11,7 @@ export function Hero() {
           className="h-1.5 w-1.5 flex-none rounded-full bg-primary animate-ca-pulse"
         />
         <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-primary">
-          AI Repository Intelligence Platform
+          Retrieval-augmented answers for any GitHub repository
         </span>
       </div>
 
@@ -22,11 +24,20 @@ export function Hero() {
       </h1>
 
       <p className="mx-auto m-0 mb-9 max-w-[560px] text-base leading-relaxed text-muted-foreground">
-        CodeAtlas reads an entire repository — not one file at a time — and answers architecture
-        questions from the source itself.
+        CodeAtlas indexes an entire repository, retrieves the functions that answer your question,
+        and replies from the source itself — with every excerpt it used one click away.
       </p>
 
       <CommandBar />
+
+      {/* The claim a reader should leave with, and where it is proven. */}
+      <p className="m-0 mt-6 font-mono text-xs text-muted-foreground">
+        <Link href="/features" className="underline-offset-4 hover:text-primary hover:underline">
+          {HEADLINE_RECALL5}% recall@5 on a {RETRIEVAL_BENCHMARK.questions}-question benchmark
+        </Link>
+        <span className="text-faint"> · </span>
+        95–98% fewer prompt tokens than whole-repository context
+      </p>
     </section>
   )
 }

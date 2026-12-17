@@ -38,7 +38,7 @@ jobs:
     name: Keep the backend warm
     if: github.event.schedule == '*/10 * * * *'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Ping the backend
         env:
@@ -51,6 +51,30 @@ jobs:
           # A cold start takes ~1 min; a warm service answers at once.
           curl -s -o /dev/null -w 'backend /ping: HTTP %{http_code} in %{time_total}s\n' \
             --max-time 150 --retry 2 --retry-all-errors "$API_URL/ping" || true
+
+      - name: Keep the example repositories warm
+        env:
+          WEB_URL: ${{ vars.PROBE_WEB_URL }}
+          SERVICE_TOKEN: ${{ secrets.INGEST_SERVICE_TOKEN }}
+        run: |
+          # The home page's examples are a visitor's first click. Cold, a page
+          # re-reads the repository tree from GitHub (3-14 s measured); opening
+          # it here keeps a server warm with the tree in memory. Loading the
+          # repository reloads its cached contents within ten minutes of the
+          # 6-hour cache lapsing, so the workspace rarely waits on ingestion. A cached
+          # repository costs no quota; a lapsed one is charged to the pre-run's
+          # own budget, never a visitor's.
+          if [ -z "$WEB_URL" ]; then
+            echo "PROBE_WEB_URL is not set; nothing to keep warm."
+            exit 0
+          fi
+          for full in expressjs/cors chalk/chalk tiangolo/typer pallets/click; do
+            curl -s -o /dev/null -w "page $full: HTTP %{http_code} in %{time_total}s\n" --max-time 60 "$WEB_URL/$full" || true
+            body=$(jq -n --arg u "${full%%/*}" --arg r "${full##*/}" '{username: $u, repo: $r}')
+            curl -s -o /dev/null -w "data $full: HTTP %{http_code} in %{time_total}s\n" --max-time 100 \
+              -X POST "$WEB_URL/api/collect-repo-data" -H "content-type: application/json" \
+              -H "x-service-token: $SERVICE_TOKEN" -H "x-quota-subject: user:prerun" -d "$body" || true
+          done
 
   probe:
     name: Demo flow works end to end
@@ -151,8 +175,10 @@ jobs:
           # viewed, so most days every call here is a cache hit and generates
           # nothing; only a changed repository or a lapsed entry is generated.
           # Charged to its own signed-in-sized budget (100 a day), never a visitor's.
-          # Failures are warnings: the probe above is the alarm.
+          # A single failure is a warning; none succeeding fails the job, so a
+          # broken pre-run (2026-12-17: every call refused) cannot pass silently.
           set -uo pipefail
+          succeeded=0
           headers=(-H "content-type: application/json" -H "x-service-token: $SERVICE_TOKEN" -H "x-quota-subject: user:prerun")
           for full in expressjs/cors chalk/chalk tiangolo/typer pallets/click; do
             owner="${full%%/*}"; name="${full##*/}"
@@ -166,9 +192,12 @@ jobs:
               body=$(jq -n --arg u "$owner" --arg r "$name" --arg k "$kind" '{username: $u, repo: $r, kind: $k}')
               reply=$(curl -s --max-time 300 -X POST "$WEB_URL/api/insights" "${headers[@]}" -d "$body")
               if [ "$(echo "$reply" | jq -r '.success' 2>/dev/null)" = "true" ]; then
+                succeeded=$((succeeded + 1))
                 echo "$full $kind: $( [ "$(echo "$reply" | jq -r '.cached')" = "true" ] && echo saved || echo generated)"
               else
                 echo "::warning::$full $kind failed: $(echo "$reply" | jq -r '.error // .message // .' 2>/dev/null | head -c 200)"
               fi
             done
           done
+          echo "$succeeded of 24 analyses ready"
+          [ "$succeeded" -gt 0 ] || { echo "::error::No analysis could be pre-run"; exit 1; }
