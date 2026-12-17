@@ -3,7 +3,7 @@
 # Since D-59 Render hosts only the Python backend. The rest of the system:
 #
 #   Web app (Next.js)      Vercel Hobby — frontend/ as the project root. Set
-#                          there: the Gemini keys, GITHUB_TOKEN, AUTH_SECRET,
+#                          there: the Gemini keys (optionally GROQ_API_KEY), GITHUB_TOKEN, AUTH_SECRET,
 #                          AUTH_GITHUB_ID/SECRET, INGEST_SERVICE_TOKEN,
 #                          GITINGEST_API_URL (this service's https URL),
 #                          REDIS_URL, DATABASE_URL, TRUSTED_PROXY_HOPS=1, and

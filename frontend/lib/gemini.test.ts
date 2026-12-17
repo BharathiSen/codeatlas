@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const calls: string[] = []
 const failing = new Set<string>()
@@ -195,5 +195,92 @@ describe("describeGenerationFailure", () => {
     const failure = describeGenerationFailure(message)
     expect(failure).toMatchObject({ code, status })
     expect(failure.error).not.toMatch(/GoogleGenerativeAI|https?:/)
+  })
+})
+
+describe("Groq, after every Gemini attempt", () => {
+  const groqCalls: Array<{ url: string; auth: string; body: Record<string, unknown> }> = []
+  /** Per-call reply, in order; once empty, Groq answers normally. */
+  const groqReplies: Array<{ status?: number; text?: string[] }> = []
+  const overloaded = { error: "[503 ] This model is currently experiencing high demand." }
+
+  const sse = (texts: string[]) =>
+    new Response(
+      [...texts.map((t) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`), "data: [DONE]\n\n"].join(""),
+      { headers: { "content-type": "text/event-stream" } }
+    )
+
+  beforeEach(() => {
+    groqCalls.length = 0
+    groqReplies.length = 0
+    process.env.GROQ_API_KEY = "gk"
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      groqCalls.push({ url, auth: new Headers(init.headers).get("authorization") ?? "", body })
+      calls.push(`groq/${body.model}`)
+      const { status = 200, text = ["groq ", "answer"] } = groqReplies.shift() ?? {}
+      if (status !== 200) return new Response('{"error":{"message":"Rate limit reached"}}', { status })
+      return body.stream
+        ? sse(text)
+        : Response.json({ choices: [{ message: { content: text.join("") } }] })
+    })
+  })
+
+  afterEach(() => {
+    delete process.env.GROQ_API_KEY
+    vi.unstubAllGlobals()
+  })
+
+  it("is tried last, once every Gemini key and model has failed", async () => {
+    failing.add("k1/lite").add("k2/lite").add("k1/flash")
+    expect(await generateWithFallback("q")).toBe("groq answer")
+    expect(calls).toEqual(["k1/lite", "k2/lite", "k1/flash", "groq/openai/gpt-oss-120b"])
+    expect(groqCalls[0].url).toBe("https://api.groq.com/openai/v1/chat/completions")
+    expect(groqCalls[0].auth).toBe("Bearer gk")
+    expect(groqCalls[0].body).toMatchObject({
+      messages: [{ role: "user", content: "q" }],
+      reasoning_effort: "low",
+      include_reasoning: false,
+    })
+  })
+
+  it("is not called while Gemini answers", async () => {
+    expect(await generateWithFallback("q")).toBe("answer from k1/lite")
+    expect(groqCalls).toHaveLength(0)
+  })
+
+  it("streams its answer when every Gemini stream fails to start", async () => {
+    streams.push(overloaded, overloaded, overloaded)
+    expect(await collect()).toEqual({ events: ["groq ", "answer"], error: null })
+    expect(groqCalls[0].body.stream).toBe(true)
+  })
+
+  it("keeps the request inside the free tier's per-minute token limit", async () => {
+    failing.add("k1/lite").add("k2/lite").add("k1/flash")
+    await generateWithFallback("x".repeat(14_000), { maxOutputTokens: 2048 })
+    // ~4,000 prompt tokens at 3.5 characters each leaves ~4,000 of 8,000; capped at the 2,048 asked for.
+    expect(groqCalls[0].body.max_completion_tokens).toBe(2048)
+    groqCalls.length = 0
+    await generateWithFallback("x".repeat(21_000), { maxOutputTokens: 2048 })
+    expect(groqCalls[0].body.max_completion_tokens).toBe(2000)
+  })
+
+  it("is skipped for a prompt too large for it, without a request", async () => {
+    failing.add("k1/lite").add("k2/lite").add("k1/flash")
+    await expect(generateWithFallback("x".repeat(30_000))).rejects.toThrow(/too large for Groq/)
+    expect(groqCalls).toHaveLength(0)
+  })
+
+  it("reports Groq's own refusal among the failures", async () => {
+    failing.add("k1/lite").add("k2/lite").add("k1/flash")
+    groqReplies.push({ status: 429 }, { status: 429 })
+    await expect(generateWithFallback("q")).rejects.toThrow(/Groq.*429.*Rate limit reached/)
+  })
+
+  it("is never tried without a key", async () => {
+    delete process.env.GROQ_API_KEY
+    failing.add("k1/lite").add("k2/lite").add("k1/flash")
+    await expect(generateWithFallback("q")).rejects.toThrow(/Every attempt failed/)
+    expect(groqCalls).toHaveLength(0)
   })
 })

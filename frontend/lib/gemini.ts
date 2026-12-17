@@ -26,6 +26,21 @@ export const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest'
  */
 export const FALLBACK_MODEL_NAME = process.env.GEMINI_FALLBACK_MODEL || 'gemini-flash-latest';
 
+/*
+ * A second provider, tried after every Gemini attempt. Google's keys and models
+ * share one provider's capacity, so when it is overloaded they fail together;
+ * Groq runs elsewhere. Off unless GROQ_API_KEY is set, and read per request.
+ */
+const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+/**
+ * Prompt plus answer must fit the free tier's tokens-per-minute limit (8,000 for
+ * gpt-oss-120b in December 2026), or the request is refused outright.
+ */
+const GROQ_MAX_REQUEST_TOKENS = Number(process.env.GROQ_MAX_REQUEST_TOKENS ?? 8_000);
+/** Below this much room for the answer, Groq is not worth a request. */
+const GROQ_MIN_ANSWER_TOKENS = 1_024;
+
 export interface GenerationOptions {
   /** Defaults to the conversational setting. Analyses use a lower value. */
   temperature?: number;
@@ -55,19 +70,104 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown error';
 }
 
+/** One provider, key and model: everything failover needs to try it. */
 interface Attempt {
   label: string;
-  client: GoogleGenerativeAI;
-  model: string;
+  /** The answer's text as it arrives. Stops the request when `signal` aborts. */
+  stream(prompt: string, options: GenerationOptions, signal: AbortSignal): AsyncIterable<string>;
+  generate(prompt: string, options: GenerationOptions): Promise<string>;
 }
 
-/** Primary key, secondary key, then the fallback model — each once, in order. */
-function attempts(): Attempt[] {
-  const list: Attempt[] = [{ label: 'primary key', client: primaryGenAI, model: MODEL_NAME }];
-  if (secondaryGenAI) list.push({ label: 'secondary key', client: secondaryGenAI, model: MODEL_NAME });
-  if (FALLBACK_MODEL_NAME !== MODEL_NAME) {
-    list.push({ label: `fallback model ${FALLBACK_MODEL_NAME}`, client: primaryGenAI, model: FALLBACK_MODEL_NAME });
+function geminiAttempt(label: string, client: GoogleGenerativeAI, model: string): Attempt {
+  return {
+    label,
+    async *stream(prompt, options, signal) {
+      const opening = client
+        .getGenerativeModel({ model })
+        .generateContentStream(request(prompt, options), { signal });
+      // The SDK also rejects `response` when the stream fails. The failure is
+      // handled through `stream`; left alone, this one is an unhandled rejection.
+      opening.then(({ response }) => response.catch(() => {}), () => {});
+      for await (const chunk of (await opening).stream) yield chunk.text();
+    },
+    async generate(prompt, options) {
+      return (await client.getGenerativeModel({ model }).generateContent(request(prompt, options))).response.text();
+    },
+  };
+}
+
+/** The request body, or an error when the prompt leaves too little room under Groq's limit. */
+function groqRequest(prompt: string, options: GenerationOptions, stream: boolean) {
+  // Code tokenises denser than prose, so this errs high; four characters a token would let requests through to be refused.
+  const promptTokens = Math.ceil(prompt.length / 3.5);
+  const room = GROQ_MAX_REQUEST_TOKENS - promptTokens;
+  if (room < GROQ_MIN_ANSWER_TOKENS) {
+    throw new Error(`Prompt of ~${promptTokens} tokens is too large for Groq's ${GROQ_MAX_REQUEST_TOKENS}-token limit`);
   }
+  return JSON.stringify({
+    model: GROQ_MODEL,
+    messages: [{ role: 'user', content: prompt }],
+    temperature: options.temperature ?? 0.8,
+    max_completion_tokens: Math.min(options.maxOutputTokens ?? 2048, room),
+    // gpt-oss always reasons first: kept short, and out of the answer.
+    reasoning_effort: 'low',
+    include_reasoning: false,
+    stream,
+  });
+}
+
+async function groqFetch(key: string, body: string, signal?: AbortSignal): Promise<Response> {
+  const response = await fetch(GROQ_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body,
+    signal,
+  });
+  if (!response.ok) throw new Error(`Groq ${response.status}: ${(await response.text()).slice(0, 300)}`);
+  return response;
+}
+
+function groqAttempt(key: string): Attempt {
+  return {
+    label: `Groq ${GROQ_MODEL}`,
+    async *stream(prompt, options, signal) {
+      const response = await groqFetch(key, groqRequest(prompt, options, true), signal);
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      let buffered = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        buffered += value;
+        const lines = buffered.split('\n');
+        buffered = lines.pop()!;
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') return;
+          const event = JSON.parse(data);
+          if (event.error) throw new Error(`Groq: ${event.error.message ?? 'stream error'}`);
+          const text = event.choices?.[0]?.delta?.content;
+          if (text) yield text;
+        }
+      }
+    },
+    async generate(prompt, options) {
+      const response = await groqFetch(key, groqRequest(prompt, options, false));
+      const text = (await response.json()).choices?.[0]?.message?.content;
+      if (!text) throw new Error('Groq returned no text');
+      return text;
+    },
+  };
+}
+
+/** Primary key, secondary key, the fallback model, then Groq — each once, in order. */
+function attempts(): Attempt[] {
+  const list: Attempt[] = [geminiAttempt('primary key', primaryGenAI, MODEL_NAME)];
+  if (secondaryGenAI) list.push(geminiAttempt('secondary key', secondaryGenAI, MODEL_NAME));
+  if (FALLBACK_MODEL_NAME !== MODEL_NAME) {
+    list.push(geminiAttempt(`fallback model ${FALLBACK_MODEL_NAME}`, primaryGenAI, FALLBACK_MODEL_NAME));
+  }
+  if (process.env.GROQ_API_KEY) list.push(groqAttempt(process.env.GROQ_API_KEY));
   return list;
 }
 
@@ -133,27 +233,19 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T> {
  * waiting on the model, and allows longer for the first text than between texts.
  */
 async function* textStream(
-  { client, model }: Attempt,
+  attempt: Attempt,
   prompt: string,
   options: GenerationOptions
 ): AsyncGenerator<string> {
   const { firstTextTimeoutMs = 30_000, stallTimeoutMs = 15_000 } = options;
   const abort = new AbortController();
   try {
-    const opening = client
-      .getGenerativeModel({ model })
-      .generateContentStream(request(prompt, options), { signal: abort.signal });
-    // The SDK also rejects `response` when the stream fails. The failure is
-    // handled through `stream`; left alone, this one is an unhandled rejection.
-    opening.then(({ response }) => response.catch(() => {}), () => {});
-
-    const { stream } = await within(opening, firstTextTimeoutMs);
-    const chunks = stream[Symbol.asyncIterator]();
+    const chunks = attempt.stream(prompt, options, abort.signal)[Symbol.asyncIterator]();
     let patience = firstTextTimeoutMs;
     while (true) {
       const next = await within(chunks.next(), patience);
       if (next.done) return;
-      const text = next.value.text();
+      const text = next.value;
       if (text) {
         patience = stallTimeoutMs;
         yield text;
@@ -218,10 +310,7 @@ export async function generateWithFallback(
   prompt: string,
   options: GenerationOptions = {}
 ): Promise<string> {
-  return withFailover(async ({ client, model }) =>
-    (await client.getGenerativeModel({ model }).generateContent(request(prompt, options))).response.text(),
-    options
-  );
+  return withFailover((attempt) => attempt.generate(prompt, options), options);
 }
 
 export interface GenerationFailure {

@@ -231,7 +231,11 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
       // Send the conversation so far so follow-up questions resolve their
       // referents. `messages` still holds the pre-send state here, which is
       // exactly the history the server should see alongside `query`.
+      // The greeting, always first, is left out: it tells the model nothing, and
+      // sent as history it made every first question look like a follow-up,
+      // which the answer cache never serves.
       const history = messages
+        .slice(1)
         .slice(-MAX_HISTORY_TURNS)
         .map(({ role, content }) => ({ role, content }))
 

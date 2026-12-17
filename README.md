@@ -148,7 +148,7 @@ Render's free tier sleeps after 15 idle minutes, so an external scheduler (cron-
 
 Every setting is an environment variable, all documented in `.env.example`. Required: `GEMINI_API_KEY`, `GITHUB_TOKEN`, `GITINGEST_API_URL`, `REDIS_URL`, `NEXT_PUBLIC_APP_URL`. Beyond a laptop, also `INGEST_SERVICE_TOKEN` and `AUTH_SECRET`.
 
-**Optional, off cleanly when unset:** `QDRANT_URL` (retrieval) · `DATABASE_URL` (saved conversations) · `AUTH_GITHUB_ID`/`_SECRET` (sign-in) · `GEMINI_API_KEY_SECONDARY` and `GEMINI_FALLBACK_MODEL` (failover) · `EMBEDDING_PROVIDER=local` (CPU embeddings via fastembed) · `AI_DAILY_LIMIT` / `AI_USER_DAILY_LIMIT` (quotas) · `TRUSTED_PROXY_HOPS` (set to 1 behind a load balancer).
+**Optional, off cleanly when unset:** `QDRANT_URL` (retrieval) · `DATABASE_URL` (saved conversations) · `AUTH_GITHUB_ID`/`_SECRET` (sign-in) · `GEMINI_API_KEY_SECONDARY`, `GEMINI_FALLBACK_MODEL` and `GROQ_API_KEY` (failover) · `EMBEDDING_PROVIDER=local` (CPU embeddings via fastembed) · `AI_DAILY_LIMIT` / `AI_USER_DAILY_LIMIT` (quotas) · `TRUSTED_PROXY_HOPS` (set to 1 behind a load balancer).
 
 ---
 
@@ -169,7 +169,7 @@ For Claude Desktop or Cursor, put the same command in the client's `mcpServers.c
 ## Tests
 
 ```bash
-cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 236 unit tests
+cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 243 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test          # 11, needs a real Postgres
 cd backend  && python -m pytest -q                        # 65 unit tests
 cd backend  && python -m eval.run_eval --real --ablate    # retrieval benchmark
