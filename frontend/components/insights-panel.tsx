@@ -87,9 +87,6 @@ export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
         const payload = await response.json()
 
         if (!response.ok || !payload.success) {
-          if (payload.details?.rateLimit) {
-            window.dispatchEvent(new CustomEvent("aiRateLimitUpdate", { detail: payload.details.rateLimit }))
-          }
           setResults((prev) => ({
             ...prev,
             [kind]: {
@@ -111,12 +108,6 @@ export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
             truncated: payload.usage?.truncated ?? false,
           },
         }))
-
-        if (payload.rateLimit) {
-          window.dispatchEvent(
-            new CustomEvent("aiRateLimitUpdate", { detail: payload.rateLimit })
-          )
-        }
       } catch {
         setResults((prev) => ({
           ...prev,
@@ -213,9 +204,6 @@ export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
               >
                 Run analysis
               </button>
-              <p className="mt-3 font-mono text-[11px] text-faint">
-                Uses one request from your daily budget
-              </p>
             </div>
           )}
 

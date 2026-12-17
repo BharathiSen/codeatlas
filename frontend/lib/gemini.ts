@@ -27,9 +27,11 @@ export const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest'
 export const FALLBACK_MODEL_NAME = process.env.GEMINI_FALLBACK_MODEL || 'gemini-flash-latest';
 
 /*
- * A second provider, tried after every Gemini attempt. Google's keys and models
- * share one provider's capacity, so when it is overloaded they fail together;
- * Groq runs elsewhere. Off unless GROQ_API_KEY is set, and read per request.
+ * Groq is tried first: measured on the same ~6,000-token question it wrote its
+ * first text in 0.4-0.8 s and finished in ~2.5 s, against 2-10 s and 4-27 s for
+ * Gemini (D-68). Its free tier is small, so a refusal is fast and Gemini takes
+ * over; Gemini also runs on other hardware, so the two cover each other's
+ * outages. Off unless GROQ_API_KEY is set, and read per request.
  */
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
@@ -160,14 +162,15 @@ function groqAttempt(key: string): Attempt {
   };
 }
 
-/** Primary key, secondary key, the fallback model, then Groq — each once, in order. */
+/** Groq, then Gemini's primary key, secondary key and fallback model — each once, in order. */
 function attempts(): Attempt[] {
-  const list: Attempt[] = [geminiAttempt('primary key', primaryGenAI, MODEL_NAME)];
+  const list: Attempt[] = [];
+  if (process.env.GROQ_API_KEY) list.push(groqAttempt(process.env.GROQ_API_KEY));
+  list.push(geminiAttempt('primary key', primaryGenAI, MODEL_NAME));
   if (secondaryGenAI) list.push(geminiAttempt('secondary key', secondaryGenAI, MODEL_NAME));
   if (FALLBACK_MODEL_NAME !== MODEL_NAME) {
     list.push(geminiAttempt(`fallback model ${FALLBACK_MODEL_NAME}`, primaryGenAI, FALLBACK_MODEL_NAME));
   }
-  if (process.env.GROQ_API_KEY) list.push(groqAttempt(process.env.GROQ_API_KEY));
   return list;
 }
 

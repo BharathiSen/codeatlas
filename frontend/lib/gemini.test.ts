@@ -198,11 +198,10 @@ describe("describeGenerationFailure", () => {
   })
 })
 
-describe("Groq, after every Gemini attempt", () => {
+describe("Groq, first, with Gemini as the backup", () => {
   const groqCalls: Array<{ url: string; auth: string; body: Record<string, unknown> }> = []
   /** Per-call reply, in order; once empty, Groq answers normally. */
   const groqReplies: Array<{ status?: number; text?: string[] }> = []
-  const overloaded = { error: "[503 ] This model is currently experiencing high demand." }
 
   const sse = (texts: string[]) =>
     new Response(
@@ -231,10 +230,9 @@ describe("Groq, after every Gemini attempt", () => {
     vi.unstubAllGlobals()
   })
 
-  it("is tried last, once every Gemini key and model has failed", async () => {
-    failing.add("k1/lite").add("k2/lite").add("k1/flash")
+  it("answers first, before any Gemini call", async () => {
     expect(await generateWithFallback("q")).toBe("groq answer")
-    expect(calls).toEqual(["k1/lite", "k2/lite", "k1/flash", "groq/openai/gpt-oss-120b"])
+    expect(calls).toEqual(["groq/openai/gpt-oss-120b"])
     expect(groqCalls[0].url).toBe("https://api.groq.com/openai/v1/chat/completions")
     expect(groqCalls[0].auth).toBe("Bearer gk")
     expect(groqCalls[0].body).toMatchObject({
@@ -244,19 +242,23 @@ describe("Groq, after every Gemini attempt", () => {
     })
   })
 
-  it("is not called while Gemini answers", async () => {
+  it("hands over to Gemini when Groq refuses, such as at its free limit", async () => {
+    groqReplies.push({ status: 429 })
     expect(await generateWithFallback("q")).toBe("answer from k1/lite")
-    expect(groqCalls).toHaveLength(0)
+    expect(calls).toEqual(["groq/openai/gpt-oss-120b", "k1/lite"])
   })
 
-  it("streams its answer when every Gemini stream fails to start", async () => {
-    streams.push(overloaded, overloaded, overloaded)
+  it("streams its answer", async () => {
     expect(await collect()).toEqual({ events: ["groq ", "answer"], error: null })
     expect(groqCalls[0].body.stream).toBe(true)
   })
 
+  it("streams Gemini's answer when Groq refuses", async () => {
+    groqReplies.push({ status: 429 })
+    expect(await collect()).toEqual({ events: ["answer from k1/lite"], error: null })
+  })
+
   it("keeps the request inside the free tier's per-minute token limit", async () => {
-    failing.add("k1/lite").add("k2/lite").add("k1/flash")
     await generateWithFallback("x".repeat(14_000), { maxOutputTokens: 2048 })
     // ~4,000 prompt tokens at 3.5 characters each leaves ~4,000 of 8,000; capped at the 2,048 asked for.
     expect(groqCalls[0].body.max_completion_tokens).toBe(2048)
@@ -266,8 +268,7 @@ describe("Groq, after every Gemini attempt", () => {
   })
 
   it("is skipped for a prompt too large for it, without a request", async () => {
-    failing.add("k1/lite").add("k2/lite").add("k1/flash")
-    await expect(generateWithFallback("x".repeat(30_000))).rejects.toThrow(/too large for Groq/)
+    expect(await generateWithFallback("x".repeat(30_000))).toBe("answer from k1/lite")
     expect(groqCalls).toHaveLength(0)
   })
 
@@ -279,8 +280,7 @@ describe("Groq, after every Gemini attempt", () => {
 
   it("is never tried without a key", async () => {
     delete process.env.GROQ_API_KEY
-    failing.add("k1/lite").add("k2/lite").add("k1/flash")
-    await expect(generateWithFallback("q")).rejects.toThrow(/Every attempt failed/)
+    expect(await generateWithFallback("q")).toBe("answer from k1/lite")
     expect(groqCalls).toHaveLength(0)
   })
 })

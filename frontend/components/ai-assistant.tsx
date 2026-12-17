@@ -19,7 +19,6 @@ import { Markdown } from "@/components/markdown"
 import type { RetrievalReportedReason } from "@/lib/retrieval"
 import Image from "next/image"
 
-import { AIRateLimit } from "@/components/ui/ai-rate-limit"
 import { useGithubStars } from "@/hooks/useGithubStars"
 import { clockTime, describeRefusal } from "@/lib/quota-message"
 import { Avatar } from "@/components/ui/avatar"
@@ -261,9 +260,6 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
 
       if (!isStream) {
         const data = await response.json()
-        if (data.details?.rateLimit) {
-          window.dispatchEvent(new CustomEvent("aiRateLimitUpdate", { detail: data.details.rateLimit }))
-        }
         throw new Error(describeRefusal(data))
       }
 
@@ -319,11 +315,6 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
           else if (event.type === "reset") answer = ""
           else if (event.type === "error") streamError = event.error
           else if (event.type === "done") {
-            if (event.rateLimit) {
-              window.dispatchEvent(
-                new CustomEvent("aiRateLimitUpdate", { detail: event.rateLimit })
-              )
-            }
             // Present only when the turn was persisted; absent for signed-out
             // visitors and deployments without a database.
             if (event.conversationId) setConversationId(event.conversationId)
@@ -439,7 +430,6 @@ export default function AiAssistant({ username, repo, accountControl }: AiAssist
           </div>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-2 xl:gap-3">
-          <AIRateLimit />
           <ConversationMenu
             username={username}
             repo={repo}
