@@ -1,8 +1,9 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { AlertTriangle, Loader2, RefreshCw, Sparkles } from "lucide-react"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { Progress } from "@/components/ui/progress"
 import { Markdown } from "@/components/markdown"
 import { cn } from "@/lib/utils"
 import { INSIGHT_ORDER, INSIGHTS, type InsightKind } from "@/lib/insights"
@@ -24,9 +25,39 @@ interface InsightState {
    */
   remedy?: "retry" | "sign-in" | "none"
   loading: boolean
+  /** When the running request began. Kept here so switching tabs does not restart the percentage. */
+  startedAt?: number
   cached?: boolean
   /** True when the repository did not fit the token budget and was cut. */
   truncated?: boolean
+}
+
+/** Elapsed time at which the estimate has covered about two thirds of its range. */
+const PROGRESS_TIME_CONSTANT_MS = 12_000
+
+/**
+ * How far along a running analysis probably is.
+ *
+ * The analysis arrives in one response, so there is no real progress to read.
+ * This is an estimate from elapsed time: quick at first, slowing as it goes,
+ * and never past 95% — only the result itself finishes it.
+ */
+function AnalysisProgress({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 250)
+    return () => clearInterval(timer)
+  }, [])
+
+  const elapsed = Math.max(0, now - startedAt)
+  const percent = Math.floor(95 * (1 - Math.exp(-elapsed / PROGRESS_TIME_CONSTANT_MS)))
+
+  return (
+    <div className="flex w-full max-w-56 flex-col items-center gap-2">
+      <span className="font-mono text-2xl tabular-nums text-foreground">{percent}%</span>
+      <Progress value={percent} aria-label="Analysis progress" className="h-1.5" />
+    </div>
+  )
 }
 
 /**
@@ -45,7 +76,7 @@ export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
 
   const run = useCallback(
     async (kind: InsightKind, forceRefresh = false) => {
-      setResults((prev) => ({ ...prev, [kind]: { loading: true } }))
+      setResults((prev) => ({ ...prev, [kind]: { loading: true, startedAt: Date.now() } }))
 
       try {
         const response = await fetch("/api/insights", {
@@ -132,7 +163,7 @@ export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="p-6">
-          {current.loading && (
+          {current.loading && current.startedAt && (
             <div className="flex flex-col items-center gap-4 py-16">
               <Loader2 className="h-5 w-5 animate-spin text-primary" />
               <p
@@ -142,6 +173,7 @@ export default function InsightsPanel({ username, repo }: InsightsPanelProps) {
               >
                 Analysing repository…
               </p>
+              <AnalysisProgress key={active} startedAt={current.startedAt} />
             </div>
           )}
 

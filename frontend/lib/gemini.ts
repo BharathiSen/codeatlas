@@ -36,6 +36,8 @@ export interface GenerationOptions {
   firstTextTimeoutMs?: number;
   /** How long a stream that has started writing may go silent before it counts as failed. */
   stallTimeoutMs?: number;
+  /** After this long, a streamed answer starts no new attempts. */
+  deadlineMs?: number;
 }
 
 /**
@@ -72,16 +74,19 @@ function attempts(): Attempt[] {
 /**
  * Run `start` against each attempt until one succeeds, then, after a short
  * pause, against each once more: an overloaded model is often free again a
- * second later. Reports every failure if none succeeds.
+ * second later. No attempt starts after `deadline`. Reports every failure if
+ * none succeeds.
  */
 async function withFailover<T>(
   start: (attempt: Attempt) => Promise<T>,
-  { retryDelayMs = 1_500 }: GenerationOptions
+  { retryDelayMs = 1_500 }: GenerationOptions,
+  deadline = Infinity
 ): Promise<T> {
   const failures: string[] = [];
   for (let round = 0; round < 2; round++) {
     if (round > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
     for (const attempt of attempts()) {
+      if (Date.now() >= deadline) break;
       try {
         const result = await start(attempt);
         logger.info(`Generating with ${attempt.label}`, { prefix: 'Gemini' });
@@ -164,19 +169,21 @@ async function* textStream(
  * Stream content, failing over across keys and models.
  *
  * Until the first text arrives nothing has been shown, so any attempt may be
- * replaced by the next. A stream that dies after that is regenerated once, on
- * the last model in the list: `RESTART` is yielded first — and only once the
- * replacement has produced text — so the caller discards the partial answer
- * instead of appending to it.
+ * replaced by the next. A stream that dies after that is regenerated with the
+ * same set of attempts. A replacement can die part-way too, so it is collected
+ * in full before anything is yielded: `RESTART`, then the whole new answer. If
+ * none completes, the caller keeps the partial answer it already has.
  */
 export async function* streamWithFallback(
   prompt: string,
   options: GenerationOptions = {}
 ): AsyncGenerator<string | typeof RESTART> {
+  // Leaves room to finish inside the route's `maxDuration`.
+  const deadline = Date.now() + (options.deadlineMs ?? 200_000);
   const { first, rest } = await withFailover(async (attempt) => {
     const rest = textStream(attempt, prompt, options);
     return { first: await rest.next(), rest };
-  }, options);
+  }, options, deadline);
 
   if (first.done) return;
   yield first.value;
@@ -190,13 +197,15 @@ export async function* streamWithFallback(
     logger.warn(`Stream failed mid-answer, regenerating: ${message}`, { prefix: 'Gemini' });
   }
 
-  const backup = textStream(attempts().at(-1)!, prompt, options);
-  const replacement = await backup.next();
-  if (replacement.done) throw new Error('The replacement stream produced no text');
+  const replacement = await withFailover(async (attempt) => {
+    const texts: string[] = [];
+    for await (const text of textStream(attempt, prompt, options)) texts.push(text);
+    if (texts.length === 0) throw new Error('The model returned no text');
+    return texts;
+  }, options, deadline);
 
   yield RESTART;
-  yield replacement.value;
-  yield* backup;
+  yield* replacement;
 }
 
 /**

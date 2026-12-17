@@ -111,38 +111,60 @@ describe("streamWithFallback", () => {
     expect(calls).toHaveLength(6)
   })
 
-  it("restarts once on the backup model when a stream dies mid-answer", async () => {
+  it("regenerates, starting from the main model, when a stream dies mid-answer", async () => {
     streams.push({ text: ["half"], error: "Error reading from the stream" }, { text: ["whole ", "answer"] })
     expect(await collect()).toEqual({ events: ["half", RESTART, "whole ", "answer"], error: null })
-    expect(calls).toEqual(["k1/lite", "k1/flash"])
+    expect(calls).toEqual(["k1/lite", "k1/lite"])
   })
 
-  it("does not ask for the partial text to be cleared if the backup produces nothing", async () => {
-    streams.push({ text: ["half"], error: "Error reading from the stream" }, overloaded)
+  it("gives the regeneration every key and model", async () => {
+    streams.push({ text: ["half"], error: "dropped" }, overloaded, overloaded)
+    expect(await collect()).toEqual({ events: ["half", RESTART, "answer from k1/flash"], error: null })
+    expect(calls).toEqual(["k1/lite", "k1/lite", "k2/lite", "k1/flash"])
+  })
+
+  it("discards a replacement that also dies part-way, and tries the next one", async () => {
+    streams.push({ text: ["half"], error: "dropped" }, { text: ["another half"], error: "dropped again" })
+    expect(await collect()).toEqual({ events: ["half", RESTART, "answer from k2/lite"], error: null })
+  })
+
+  it("does not ask for the partial text to be cleared if no replacement completes", async () => {
+    streams.push({ text: ["half"], error: "dropped" }, ...Array(6).fill(overloaded))
     const result = await collect()
     expect(result.events).toEqual(["half"])
-    expect(result.error).toMatch(/high demand/)
+    expect(result.error).toMatch(/Every attempt failed.*high demand/)
+    expect(calls).toHaveLength(7)
   })
 
-  it("restarts only once", async () => {
-    streams.push({ text: ["half"], error: "dropped" }, { text: ["again"], error: "dropped twice" })
-    expect(await collect()).toEqual({ events: ["half", RESTART, "again"], error: "dropped twice" })
+  it("does not retry a replacement the model blocks", async () => {
+    streams.push({ text: ["half"], error: "dropped" }, { error: "Candidate was blocked due to RECITATION" })
+    expect((await collect()).error).toBe("Candidate was blocked due to RECITATION")
     expect(calls).toHaveLength(2)
   })
+
+  it("starts no new attempt once the time budget is spent", async () => {
+    streams.push(...Array(6).fill({ freeze: true }))
+    const events: unknown[] = []
+    const run = async () => {
+      for await (const event of streamWithFallback("q", { ...fast, deadlineMs: 60 })) events.push(event)
+    }
+    await expect(run()).rejects.toThrow(/Every attempt failed/)
+    expect(calls.length).toBeLessThan(4)
+  }, 2_000)
 
   it("moves on when a stream opens and then sends nothing", async () => {
     streams.push({ freeze: true })
     expect(await collect()).toEqual({ events: ["answer from k2/lite"], error: null })
   }, 2_000)
 
-  it("regenerates on the backup model when a stream goes silent mid-answer", async () => {
+  it("regenerates when a stream goes silent mid-answer", async () => {
     streams.push({ text: ["half"], freeze: true }, { text: ["whole answer"] })
     expect(await collect()).toEqual({ events: ["half", RESTART, "whole answer"], error: null })
-    expect(calls).toEqual(["k1/lite", "k1/flash"])
+    expect(calls).toEqual(["k1/lite", "k1/lite"])
   }, 2_000)
 
   it("gives up, rather than hanging, when the replacement goes silent too", async () => {
-    streams.push({ text: ["half"], freeze: true }, { freeze: true })
+    streams.push({ text: ["half"], freeze: true }, ...Array(6).fill({ freeze: true }))
     const result = await collect()
     expect(result.events).toEqual(["half"])
     expect(result.error).toMatch(/No text from the model/)
