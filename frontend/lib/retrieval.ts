@@ -21,7 +21,8 @@ const SERVICE_TOKEN = process.env.INGEST_SERVICE_TOKEN || '';
 
 /** Retrieval is an optimisation — do not let it hold up a request. */
 const SEARCH_TIMEOUT_MS = Number(process.env.RETRIEVAL_TIMEOUT_MS ?? 20_000);
-const INDEX_TIMEOUT_MS = 300_000;
+/** Covers a sleeping backend's cold start; the index itself is built after it answers. */
+const INDEX_TIMEOUT_MS = 120_000;
 
 /** How many chunks to request. Trimmed further by the token budget. */
 const DEFAULT_LIMIT = Number(process.env.RETRIEVAL_CHUNK_LIMIT ?? 14);
@@ -129,29 +130,26 @@ async function post<T>(path: string, body: unknown, timeoutMs: number): Promise<
 }
 
 /**
- * Index a repository. Incremental on the service side — unchanged files are
- * skipped without re-embedding, so this is safe to call on every ingestion.
+ * Ask the service to index a repository. It fetches the code from GitHub itself
+ * and indexes in the background — the content is never sent, because Render's
+ * firewall blocks request bodies full of shell commands (D-75). Incremental, and
+ * skipped when a run is in progress or recent, so safe to call on every map.
  */
-export async function indexRepository(
-  username: string,
-  repo: string,
-  content: string,
-  force = false
-): Promise<{ indexed: number; skipped: number } | null> {
-  const result = await post<{ success: boolean; data: { indexed: number; skipped: number } }>(
+export async function indexRepository(username: string, repo: string): Promise<boolean> {
+  const result = await post<{ success: boolean; data: { scheduled: boolean } }>(
     '/index/',
-    { repo: `${username}/${repo}`, content, force },
+    { repo: `${username}/${repo}` },
     INDEX_TIMEOUT_MS
   );
 
   if (result?.success) {
     logger.info(
-      `Indexed ${username}/${repo}: ${result.data.indexed} chunks embedded, ${result.data.skipped} files unchanged`,
+      `Index ${result.data.scheduled ? 'requested' : 'already current or in progress'} for ${username}/${repo}`,
       { prefix: 'Retrieval' }
     );
-    return result.data;
+    return result.data.scheduled;
   }
-  return null;
+  return false;
 }
 
 /** Hybrid search over an indexed repository. */

@@ -9,7 +9,7 @@
   <p>
     <strong>98.1% recall@5</strong> on a 52-question benchmark ·
     <strong>95–98% fewer prompt tokens</strong> than whole-repository context ·
-    <strong>259 + 65 tests</strong>
+    <strong>261 + 72 tests</strong>
   </p>
 
   <p>
@@ -74,7 +74,7 @@ Retrieval sends **95–98% fewer prompt tokens** than whole-repository context (
 |---|---|
 | **AST-aware chunking** | tree-sitter across 12 languages; one chunk per definition, large classes split into methods, every line covered |
 | **Hybrid retrieval** | Dense vectors + BM25 sparse vectors over code-aware tokens, fused with Reciprocal Rank Fusion (k=60) |
-| **Incremental indexing** | Per-file SHA — unchanged files are never re-embedded, stale vectors are deleted |
+| **Incremental indexing** | In the background on the ingestion service, from the code it fetched itself; per-file SHA — unchanged files are never re-embedded, stale vectors are deleted |
 | **Grounded assistant** | Streams answers, cites real paths, draws Mermaid diagrams; each answer opens into the excerpts it used and names the model that wrote it; chat survives a reload |
 | **Six repository analyses** | Architecture, Modules, API surface, Dependencies, Onboarding, Health — pre-run daily for the four example repositories, so they open instantly and free |
 | **Three-pane workspace** | Explorer / viewer / assistant; code, Markdown, notebooks and PDFs render in place |
@@ -176,9 +176,9 @@ For Claude Desktop or Cursor, put the same command in the client's `mcpServers.c
 ## Tests
 
 ```bash
-cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 259 unit tests
+cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 261 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test          # 11, needs a real Postgres
-cd backend  && python -m pytest -q                        # 65 unit tests
+cd backend  && python -m pytest -q                        # 72 unit tests
 cd backend  && python -m eval.run_eval --real --ablate    # retrieval benchmark
 ```
 
@@ -202,7 +202,7 @@ render.yaml    Render Blueprint for the backend
 
 - **The benchmark is small and self-labelled** — 52 questions over two repositories, using local `bge-small` embeddings rather than production's Gemini embeddings.
 - **Public repositories only.** OAuth requests `read:user` and nothing more, deliberately.
-- **Indexing has no queue or retry.** A half-built index is never searched; a failed run waits for the next visit.
+- **Indexing has no queue or retry.** One run per repository at a time; a half-built index is never searched; a failed run waits for the next visit.
 - **Daily counters, not full observability** — no tracing, alerting or error reporting.
 - **Free-tier hosting.** The first request after a long idle spell can take up to a minute.
 - **Groq's free tier is small** — about one answer a minute and 100 a day. Past that, Gemini answers at its own speed (~6 s typical).

@@ -10,7 +10,7 @@ import { apiError, apiSuccess, ErrorCode, isValidRepoSegment } from '@/lib/api-r
 import {
   applyTokenBudget,
   estimateTokens,
-  MAX_PROMPT_TOKENS,
+  WHOLE_REPO_MAX_PROMPT_TOKENS,
 } from '@/lib/prompt-generator';
 import { withRequestId } from '@/lib/request-context';
 import {
@@ -63,17 +63,6 @@ const INSIGHT_TEMPERATURE = 0.2;
 /** Rough size of the framing text wrapped around the repository context. */
 const INSIGHT_OVERHEAD_TOKENS = 1_500;
 
-/**
- * Largest analysis prompt, by the four-characters estimate. Lower than the
- * general cap: an analysis is the one request that fills it, and Gemini's free
- * tier allows ~250,000 input tokens a minute, so a prompt cut to just under a
- * 250,000 estimate could exceed it in real tokens and be refused every time —
- * as tiangolo/typer was (D-73). 20% headroom absorbs the estimate's error.
- */
-const INSIGHT_MAX_PROMPT_TOKENS = Math.min(
-  Number(process.env.INSIGHT_MAX_PROMPT_TOKENS ?? 200_000),
-  MAX_PROMPT_TOKENS
-);
 
 function refuseForQuota(rateLimit: RateLimitInfo, subject: string) {
   if (rateLimit.degraded) {
@@ -179,7 +168,7 @@ async function handlePost(req: NextRequest) {
 
     const overhead =
       INSIGHT_OVERHEAD_TOKENS + estimateTokens(instruction) + estimateTokens(repoData.tree);
-    const budget = applyTokenBudget(repoData.content, overhead, INSIGHT_MAX_PROMPT_TOKENS);
+    const budget = applyTokenBudget(repoData.content, overhead, WHOLE_REPO_MAX_PROMPT_TOKENS);
 
     const prompt = `You are analysing a software repository. Work only from the material below.
 
@@ -195,7 +184,7 @@ ${instruction}`;
 
     const promptTokens = estimateTokens(prompt);
 
-    if (promptTokens > INSIGHT_MAX_PROMPT_TOKENS) {
+    if (promptTokens > WHOLE_REPO_MAX_PROMPT_TOKENS) {
       logger.warn(
         `Refusing ${insightKind} for ${repoKey}: ~${promptTokens} tokens over budget`,
         { prefix: 'Insights' }
@@ -204,7 +193,7 @@ ${instruction}`;
         ErrorCode.CONTEXT_TOO_LARGE,
         'This repository is too large to analyse as a whole.',
         413,
-        { estimatedTokens: promptTokens, maxTokens: INSIGHT_MAX_PROMPT_TOKENS }
+        { estimatedTokens: promptTokens, maxTokens: WHOLE_REPO_MAX_PROMPT_TOKENS }
       );
     }
 

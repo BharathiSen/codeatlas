@@ -36,17 +36,15 @@ const MAX_REPO_SIZE_KB = Number(process.env.MAX_REPO_SIZE_KB ?? 10_000);
 const INGEST_TIMEOUT_MS = 120_000;
 
 /**
- * Build or refresh the retrieval index after the response is sent.
- *
- * Incremental on the service side — files whose content hash is already stored
- * are skipped before embedding — so this is cheap on every call. Deliberately
- * not awaited: indexing must not add its latency to the page load, and a
- * failure leaves the whole-repository fallback perfectly usable.
+ * Refresh the retrieval index of a repository served from the cache, after the
+ * response is sent. A fresh ingestion needs no call: the service indexes what it
+ * fetched (D-75). Incremental on the service side, so cheap on every call.
+ * Deliberately not awaited: a failure leaves the whole-repository fallback usable.
  */
-function scheduleIndexing(username: string, repo: string, content: string) {
+function scheduleIndexing(username: string, repo: string) {
     after(async () => {
         try {
-            await indexRepository(username, repo, content);
+            await indexRepository(username, repo);
         } catch (error) {
             logger.warn(
                 `Indexing failed for ${username}/${repo}: ${error instanceof Error ? error.message : 'unknown'}`,
@@ -96,7 +94,7 @@ async function handlePost(req: NextRequest) {
                 // vector cluster, a failed run). Re-asking is free when nothing
                 // changed, and without it the landing page waits on an index
                 // nobody is building.
-                scheduleIndexing(username, repo, cachedData.content);
+                scheduleIndexing(username, repo);
                 return apiSuccess(cachedData, { cached: true });
             }
         }
@@ -257,8 +255,6 @@ async function handlePost(req: NextRequest) {
         // the hit and miss paths are indistinguishable to callers.
         await RedisCacheManager.saveToCache(username, repo, data);
 
-        scheduleIndexing(username, repo, data.content);
-
         return apiSuccess(data, { cached: false });
     } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
@@ -278,8 +274,8 @@ async function handlePost(req: NextRequest) {
 /**
  * Seconds a serverless host may run this route — the Vercel Hobby maximum (D-59).
  * Ingestion alone may take INGEST_TIMEOUT_MS against a waking backend, and the
- * indexing scheduled with `after()` shares this budget; a run it cuts short is
- * finished incrementally on the next map (D-54). Ignored by `next start`.
+ * index request scheduled with `after()` shares this budget; the index itself is
+ * built by the service after it answers (D-75). Ignored by `next start`.
  */
 export const maxDuration = 300;
 

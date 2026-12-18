@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -9,7 +10,7 @@ from dotenv import load_dotenv
 # Loaded before any module reads os.environ. `override=False` keeps a real
 # environment (Docker, Render) authoritative over the file.
 load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -104,9 +105,12 @@ def validate_repo_key(repo_key: str) -> str:
     return repo_key
 
 
+DEFAULT_MAX_FILE_SIZE = 50 * 1024 * 1024
+
+
 class IngestRequest(BaseModel):
     github_link: str
-    max_file_size: int = 50 * 1024 * 1024  # default to 50MB
+    max_file_size: int = DEFAULT_MAX_FILE_SIZE
 
     @validator('github_link')
     def validate_github_link(cls, v):
@@ -136,8 +140,46 @@ async def fetch_github_content(github_link: str, max_file_size: int) -> dict:
 
 class IndexRequest(BaseModel):
     repo: str
-    content: str
     force: bool = False
+
+
+# Indexing runs here, on content this service fetched itself, and never on code
+# sent to it: Render's edge firewall answers 403 to request bodies full of shell
+# commands and paths — the documentation of pallets/click, for one — so a
+# repository whose content travelled to /index/ was never indexed (D-75).
+#
+# One job per repository at a time, and none within INDEX_REFRESH_SECONDS of the
+# last that finished: every map of a cached repository asks, and each run starts
+# with a fresh download. In process memory; the service runs one worker.
+INDEX_REFRESH_SECONDS = 30 * 60
+_index_jobs: set[str] = set()
+_last_indexed: dict[str, float] = {}
+
+
+async def _index_in_background(repo: str, content: Optional[str], force: bool) -> None:
+    try:
+        if content is None:
+            fetched = await fetch_github_content(f"https://github.com/{repo}", DEFAULT_MAX_FILE_SIZE)
+            content = fetched["content"]
+        stats = await get_service().index_repository(repo, content, force=force)
+        _last_indexed[repo] = time.monotonic()
+        logging.info("Background indexing finished for %s: %s", repo, stats)
+    except Exception:
+        logging.exception("Background indexing failed for %s", repo)
+    finally:
+        _index_jobs.discard(repo)
+
+
+def schedule_indexing(
+    background: BackgroundTasks, repo: str, content: Optional[str] = None, force: bool = False
+) -> bool:
+    """Queue an index run after the response; False when one is running or recent."""
+    recent = time.monotonic() - _last_indexed.get(repo, float("-inf")) < INDEX_REFRESH_SECONDS
+    if repo in _index_jobs or (recent and not force):
+        return False
+    _index_jobs.add(repo)
+    background.add_task(_index_in_background, repo, content, force)
+    return True
 
 
 class SearchRequest(BaseModel):
@@ -147,21 +189,15 @@ class SearchRequest(BaseModel):
 
 
 @app.post("/index/", dependencies=[Depends(require_service_token)])
-async def index_repository(request: IndexRequest) -> dict:
-    """Chunk, embed and store a repository for retrieval.
+async def index_repository(request: IndexRequest, background: BackgroundTasks) -> dict:
+    """Fetch a repository from GitHub, then chunk, embed and store it, in the background.
 
     Incremental: files whose SHA already matches are skipped without being
-    re-embedded. Safe to call on every ingestion.
+    re-embedded. Answers at once; `/index/status` reports progress.
     """
     validate_repo_key(request.repo)
-    try:
-        stats = await get_service().index_repository(
-            request.repo, request.content, force=request.force
-        )
-        return {"success": True, "data": stats}
-    except Exception as exc:
-        logging.exception("Indexing failed for %s", request.repo)
-        raise HTTPException(status_code=500, detail=f"Indexing failed: {exc}") from exc
+    scheduled = schedule_indexing(background, request.repo, force=request.force)
+    return {"success": True, "data": {"scheduled": scheduled}}
 
 
 @app.post("/search/", dependencies=[Depends(require_service_token)])
@@ -205,11 +241,19 @@ async def index_status(repo: str) -> dict:
 
 
 @app.post("/ingest/", dependencies=[Depends(require_service_token)])
-async def ingest_github_link(ingest_request: IngestRequest) -> dict:
+async def ingest_github_link(ingest_request: IngestRequest, background: BackgroundTasks) -> dict:
+    """Fetch a repository for the web app, and index the same content afterwards."""
     github_link = ingest_request.github_link
     max_file_size = ingest_request.max_file_size
     logging.info(f"Received ingest request for github_link: {github_link}")
-    return await fetch_github_content(github_link, max_file_size)
+    result = await fetch_github_content(github_link, max_file_size)
+    repo = github_link.removeprefix("https://github.com/").removesuffix(".git").strip("/")
+    try:
+        validate_repo_key(repo)
+    except HTTPException:
+        return result  # A link to a subfolder or branch: the web app sends owner/name only.
+    schedule_indexing(background, repo, result["content"])
+    return result
 
 
 #  ping endpoint here

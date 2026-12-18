@@ -3,6 +3,7 @@ import { MERMAID_LABEL_RULE } from "./mermaid"
 import { buildInsightInstruction } from "./insights"
 import {
   applyTokenBudget,
+  buildPrompt,
   buildRetrievedPrompt,
   estimateTokens,
   generatePrompt,
@@ -65,6 +66,17 @@ describe("selectHistory", () => {
   })
 })
 
+describe("buildPrompt", () => {
+  it("cuts a repository too large to send whole under the whole-repository cap", async () => {
+    // ~1,000,000 tokens, like a large repository with no index to retrieve from.
+    const built = await buildPrompt("How is this structured?", [], "src/", "x".repeat(4_000_000))
+
+    expect(built.truncated).toBe(true)
+    expect(built.estimatedTokens).toBeLessThanOrEqual(200_000)
+    expect(estimateTokens(built.prompt)).toBeLessThanOrEqual(200_000)
+  })
+})
+
 describe("applyTokenBudget", () => {
   it("passes content through untouched when it fits", () => {
     const content = "small content"
@@ -83,13 +95,15 @@ describe("applyTokenBudget", () => {
     expect(result.content).toContain("truncated")
   })
 
-  it("keeps the result within the budget it was given", () => {
+  it("keeps the result within the budget it was given, marker included", () => {
     const content = "x".repeat(100_000)
     const maxTokens = 2_000
     const result = applyTokenBudget(content, 500, maxTokens)
 
-    // The truncation marker adds a little, so allow a small margin.
-    expect(result.estimatedTokens).toBeLessThanOrEqual(maxTokens + 50)
+    // Exactly within: a few tokens over made the answer route refuse every
+    // truncated prompt as too large (D-74).
+    expect(result.estimatedTokens).toBeLessThanOrEqual(maxTokens)
+    expect(500 + estimateTokens(result.content)).toBeLessThanOrEqual(maxTokens)
   })
 
   it("does not go negative when overhead alone exceeds the budget", () => {

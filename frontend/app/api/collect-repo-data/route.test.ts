@@ -22,7 +22,7 @@ vi.mock("@/lib/github", () => ({
 }))
 
 vi.mock("@/lib/retrieval", () => ({
-  indexRepository: vi.fn(async () => ({ indexed: 0, skipped: 3 })),
+  indexRepository: vi.fn(async () => true),
 }))
 
 // `after` defers work past the response; run it inline so the test can see it.
@@ -67,6 +67,13 @@ describe("POST /api/collect-repo-data — mapping limit", () => {
     const fetchSpy = ingest()
     expect((await POST(post(body))).status).toBe(200)
     expect(RateLimiter.reserve).toHaveBeenCalledWith("ip:test-ip", "map")
+    fetchSpy.mockRestore()
+  })
+
+  it("leaves indexing a fresh ingestion to the service that fetched it", async () => {
+    const fetchSpy = ingest()
+    await POST(post(body))
+    expect(indexRepository).not.toHaveBeenCalled()
     fetchSpy.mockRestore()
   })
 
@@ -125,6 +132,7 @@ describe("POST /api/collect-repo-data — cache hit", () => {
     // incremental, so for an indexed repository this embeds nothing.
     await POST(post({ username: "expressjs", repo: "cors" }))
 
-    expect(indexRepository).toHaveBeenCalledWith("expressjs", "cors", cached.content)
+    // By name only: the service fetches the code itself (D-75).
+    expect(indexRepository).toHaveBeenCalledWith("expressjs", "cors")
   })
 })

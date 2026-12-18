@@ -23,6 +23,19 @@ export interface ConversationMessage {
  */
 export const MAX_PROMPT_TOKENS = Number(process.env.MAX_PROMPT_TOKENS ?? 250_000);
 
+/**
+ * Largest prompt that carries the repository itself — an analysis, or an answer
+ * when there is no index to retrieve from — by the four-characters estimate.
+ * Lower than the general cap: Gemini's free tier allows ~250,000 input tokens a
+ * minute, so a prompt cut to just under a 250,000 estimate could exceed it in
+ * real tokens and be refused every time, as tiangolo/typer's analyses were
+ * (D-73). 20% headroom absorbs the estimate's error. Never above the general cap.
+ */
+export const WHOLE_REPO_MAX_PROMPT_TOKENS = Math.min(
+  Number(process.env.WHOLE_REPO_MAX_PROMPT_TOKENS ?? 200_000),
+  MAX_PROMPT_TOKENS
+);
+
 /** Conversation turns kept when building the prompt (user + assistant each count as one). */
 export const MAX_HISTORY_TURNS = Number(process.env.MAX_HISTORY_TURNS ?? 8);
 
@@ -92,11 +105,13 @@ export function applyTokenBudget(
     return { content, truncated: false, estimatedTokens: total };
   }
 
-  const allowanceTokens = Math.max(0, maxTokens - overheadTokens);
-  const allowanceChars = allowanceTokens * 4;
   const marker =
     '\n\n[Repository content truncated to fit the configured token budget. ' +
     'Answers may be incomplete; say so when the relevant code may be missing.]';
+  // The marker is counted too: a result a few tokens over the cap was refused
+  // by the caller's own size check (D-74).
+  const allowanceTokens = Math.max(0, maxTokens - overheadTokens - estimateTokens(marker));
+  const allowanceChars = allowanceTokens * 4;
 
   return {
     content: content.slice(0, allowanceChars) + marker,
@@ -136,7 +151,7 @@ export async function buildPrompt(
     estimateTokens(tree) +
     selected.reduce((sum, m) => sum + estimateTokens(m.content), 0);
 
-  const budget = applyTokenBudget(content, overheadTokens);
+  const budget = applyTokenBudget(content, overheadTokens, WHOLE_REPO_MAX_PROMPT_TOKENS);
   const prompt = await generatePrompt(query, selected, tree, budget.content);
 
   return {
