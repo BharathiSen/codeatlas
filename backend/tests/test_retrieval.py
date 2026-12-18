@@ -67,6 +67,7 @@ def make_service(fake: FakeQdrant, *, sparse: bool = True) -> RetrievalService:
     service._ready = True
     service._sparse = sparse
     service._indexing = {}
+    service._incomplete = set()
     return service
 
 
@@ -352,14 +353,26 @@ class TestIndexingInProgress:
         assert fake.queried == [], "a partial index is not even queried"
 
     @pytest.mark.asyncio
-    async def test_a_failed_index_clears_its_marker(self, monkeypatch):
-        """Otherwise one embedding outage would disable search for that repository."""
+    async def test_a_run_that_stops_partway_is_not_searched_until_one_completes(self, monkeypatch):
+        """A partial index answers from a fraction of the code (D-78): the free
+        embedding quota stopped express at 320 of 520 chunks and it read as indexed."""
         async def broken(texts, **_):
-            raise RuntimeError("embedding provider down")
+            raise RuntimeError("daily embedding budget spent")
 
+        fake = FakeQdrant(existing=[{"path": "lib/a.py", "file_sha": "old"}])
+        service = make_service(fake)
         monkeypatch.setattr(retrieval, "embed_texts", broken)
-        service = make_service(FakeQdrant())
 
         with pytest.raises(RuntimeError):
             await service.index_repository("o/r", REPO_BLOB)
+
         assert "o/r" not in service._indexing
+        assert (await service.status("o/r"))["indexed"] is False
+        assert await service.search("o/r", "session") == []
+
+        async def working(texts, **_):
+            return [[0.1] * 8 for _ in texts]
+
+        monkeypatch.setattr(retrieval, "embed_texts", working)
+        await service.index_repository("o/r", REPO_BLOB)
+        assert (await service.status("o/r"))["indexed"] is True

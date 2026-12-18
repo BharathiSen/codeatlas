@@ -167,6 +167,11 @@ class RetrievalService:
         # process memory, which is correct for the single uvicorn worker this
         # service runs; more workers would need it in Redis.
         self._indexing: dict[str, dict[str, int]] = {}
+        # Repositories whose last run stopped partway — the free embedding quota
+        # ran out, say. Their stored points are a fraction of the code, so search
+        # and status treat them as unindexed until a run completes (D-78). Lost on
+        # restart, like `_indexing`; the next map starts a run that sets it again.
+        self._incomplete: set[str] = set()
 
     async def ensure_collection(self) -> None:
         """Create the collection and its payload indexes once."""
@@ -300,6 +305,7 @@ class RetrievalService:
         # (see `search` and `status`) instead of trusting a non-zero count.
         progress = {"done": 0, "total": len(changed)}
         self._indexing[repo] = progress
+        completed = False
         try:
             if to_delete:
                 await self._client.delete(
@@ -316,6 +322,7 @@ class RetrievalService:
                 )
 
             if not changed:
+                completed = True
                 logger.info("%s unchanged — %d files skipped", repo, skipped_files)
                 return {
                     "indexed": 0,
@@ -356,7 +363,12 @@ class RetrievalService:
                 )
                 progress["done"] += len(batch)
                 del vectors, batch
+            completed = True
         finally:
+            if completed:
+                self._incomplete.discard(repo)
+            else:
+                self._incomplete.add(repo)
             # Only our own marker: a concurrent re-index of the same repository
             # installs its own and must not be cleared by this one finishing.
             if self._indexing.get(repo) is progress:
@@ -390,8 +402,8 @@ class RetrievalService:
         """
         from qdrant_client import models
 
-        if repo in self._indexing:
-            logger.info("Search %s — index still building, deferring to fallback", repo)
+        if repo in self._indexing or repo in self._incomplete:
+            logger.info("Search %s — index incomplete, deferring to fallback", repo)
             return []
 
         await self.ensure_collection()
@@ -503,7 +515,7 @@ class RetrievalService:
         # `indexed` means complete. A count alone turned true after the first batch,
         # which let a visitor start asking questions of a fraction of the code.
         progress = self._indexing.get(repo)
-        status = {"repo": repo, "chunks": count.count, "indexed": count.count > 0 and progress is None}
+        status = {"repo": repo, "chunks": count.count, "indexed": count.count > 0 and progress is None and repo not in self._incomplete}
         if progress is not None:
             status["progress"] = dict(progress)
         return status

@@ -45,6 +45,13 @@ _TEXTS_PER_MINUTE = int(os.environ.get("EMBEDDING_TEXTS_PER_MINUTE", "100"))
 _INDEX_SHARE = float(os.environ.get("EMBEDDING_INDEX_SHARE", "0.8"))
 _WINDOW_SECONDS = 60.0
 
+# And 1,000 texts a day per project (measured: `EmbedContentRequestsPerDay…`,
+# D-78). Indexing stops at its share and resumes on a later map, so questions
+# keep the rest: once the day is spent, every search fails until it resets.
+# Google's day ends at midnight Pacific; UTC-8 is used, an hour off in summer.
+_TEXTS_PER_DAY = int(os.environ.get("EMBEDDING_TEXTS_PER_DAY", "1000"))
+_DAY_OFFSET_SECONDS = -8 * 3600
+
 # A 429 despite the pacing (another caller on the same key) clears within a
 # window. Indexing waits it out: failing would leave the repository unindexed.
 _MAX_RETRIES = 5
@@ -69,6 +76,10 @@ class EmbeddingError(RuntimeError):
     pass
 
 
+class EmbeddingQuotaExhausted(EmbeddingError):
+    """The day's embedding budget is spent; retrying today will not help."""
+
+
 class _MinuteBudget:
     """Texts sent in the last minute, shared by indexing and queries.
 
@@ -78,6 +89,24 @@ class _MinuteBudget:
 
     def __init__(self) -> None:
         self._sent: deque[tuple[float, int]] = deque()
+        self._day = ""
+        self._day_used = 0
+
+    def _today(self) -> str:
+        return time.strftime("%Y-%m-%d", time.gmtime(time.time() + _DAY_OFFSET_SECONDS))
+
+    def reserve_day(self, count: int, ceiling: int) -> None:
+        """Count `count` texts against today, or refuse when that passes `ceiling`."""
+        today = self._today()
+        if today != self._day:
+            self._day, self._day_used = today, 0
+        if self._day_used + count > ceiling:
+            raise EmbeddingQuotaExhausted("daily embedding budget spent")
+        self._day_used += count
+
+    def spend_day(self) -> None:
+        """Record the provider's daily refusal: nothing more goes out today."""
+        self._day, self._day_used = self._today(), _TEXTS_PER_DAY
 
     def _used(self, now: float) -> int:
         while self._sent and now - self._sent[0][0] >= _WINDOW_SECONDS:
@@ -155,8 +184,10 @@ async def _embed_batch(client: httpx.AsyncClient, texts: list[str], task_type: s
     """Embed up to `_BATCH_SIZE` texts in one request, within the per-minute budget."""
     is_query = task_type == "RETRIEVAL_QUERY"
     ceiling = _TEXTS_PER_MINUTE if is_query else max(1, int(_TEXTS_PER_MINUTE * _INDEX_SHARE))
+    day_ceiling = _TEXTS_PER_DAY if is_query else int(_TEXTS_PER_DAY * _INDEX_SHARE)
     attempts = 2 if is_query else _MAX_RETRIES
     last_error = ""
+    _budget.reserve_day(len(texts), day_ceiling)  # once: a retried batch is still one batch
 
     for attempt in range(attempts):
         await _budget.acquire(len(texts), ceiling, _QUERY_MAX_WAIT_SECONDS if is_query else None)
@@ -189,6 +220,9 @@ async def _embed_batch(client: httpx.AsyncClient, texts: list[str], task_type: s
         # since a 400 will not become a 200 no matter how long we wait.
         if response.status_code not in (429, 500, 502, 503, 504):
             raise EmbeddingError(last_error)
+        if response.status_code == 429 and "PerDay" in response.text:
+            _budget.spend_day()
+            raise EmbeddingQuotaExhausted(last_error)
         if response.status_code == 429:
             _budget.fill()
         logger.warning("Embedding %s — retrying (attempt %d/%d)",

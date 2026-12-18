@@ -111,3 +111,16 @@ def test_index_rejects_an_invalid_repository_key(app):
 
     assert response.status_code == 400
     assert service.indexed == []
+
+
+def test_a_run_stopped_by_the_daily_budget_waits_before_the_next_download(app, monkeypatch):
+    client, service, fetched = app
+
+    async def spent(*_, **__):
+        raise main.EmbeddingQuotaExhausted("daily embedding budget spent")
+
+    monkeypatch.setattr(service, "index_repository", spent)
+    client.post("/index/", json={"repo": "psf/requests"})
+
+    assert client.post("/index/", json={"repo": "psf/requests"}).json()["data"] == {"scheduled": False}
+    assert len(fetched) == 1

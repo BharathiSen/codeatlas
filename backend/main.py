@@ -22,6 +22,7 @@ from typing import Optional
 from gitingest import ingest_async
 from uvicorn.main import logger
 
+from embeddings import EmbeddingQuotaExhausted
 from retrieval import get_service
 
 # Configure logging
@@ -164,6 +165,11 @@ async def _index_in_background(repo: str, content: Optional[str], force: bool) -
         stats = await get_service().index_repository(repo, content, force=force)
         _last_indexed[repo] = time.monotonic()
         logging.info("Background indexing finished for %s: %s", repo, stats)
+    except EmbeddingQuotaExhausted:
+        # Resumes on a map after the refresh interval; before it, every map would
+        # download the repository again only to stop at the same quota.
+        _last_indexed[repo] = time.monotonic()
+        logging.warning("Indexing paused for %s: the day's embedding budget is spent", repo)
     except Exception:
         logging.exception("Background indexing failed for %s", repo)
     finally:

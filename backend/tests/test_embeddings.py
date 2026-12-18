@@ -32,9 +32,12 @@ class FakeGemini:
         self.clock = clock
         self.sent: list[tuple[float, int]] = []
         self.refuse = 0
+        self.refuse_day = False
 
     async def post(self, url, params=None, json=None):
         count = len(json["requests"])
+        if self.refuse_day:
+            return Response(429, {"quotaId": "EmbedContentRequestsPerDayPerProjectPerModel-FreeTier"})
         if self.refuse:
             self.refuse -= 1
             return Response(429, {})
@@ -119,3 +122,28 @@ async def test_one_embedding_per_text_or_an_error(gemini):
     fake.post = short
     with pytest.raises(embeddings.EmbeddingError):
         await embeddings._embed_batch(fake, ["a", "b"], "RETRIEVAL_DOCUMENT")
+
+
+async def test_indexing_stops_at_its_share_of_the_day_and_leaves_the_rest_for_questions(gemini, monkeypatch):
+    clock, fake = gemini
+    monkeypatch.setattr(embeddings, "_TEXTS_PER_DAY", 40)  # indexing may use 32
+
+    for _ in range(4):
+        await embeddings._embed_batch(fake, ["chunk"] * 8, "RETRIEVAL_DOCUMENT")
+    with pytest.raises(embeddings.EmbeddingQuotaExhausted):
+        await embeddings._embed_batch(fake, ["chunk"] * 8, "RETRIEVAL_DOCUMENT")
+
+    assert len(await embeddings._embed_batch(fake, ["a question"], "RETRIEVAL_QUERY")) == 1
+
+
+async def test_a_daily_refusal_stops_at_once_instead_of_waiting(gemini):
+    clock, fake = gemini
+    fake.refuse_day = True
+
+    with pytest.raises(embeddings.EmbeddingQuotaExhausted):
+        await embeddings._embed_batch(fake, ["chunk"] * 8, "RETRIEVAL_DOCUMENT")
+    assert clock.now == 1_000.0  # no minute-long waits for a quota that resets tomorrow
+
+    fake.refuse_day = False
+    with pytest.raises(embeddings.EmbeddingQuotaExhausted):  # remembered: nothing sent
+        await embeddings._embed_batch(fake, ["chunk"], "RETRIEVAL_DOCUMENT")

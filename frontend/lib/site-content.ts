@@ -135,7 +135,7 @@ export const PLATFORM_POINTS: { id: string; title: string; icon: string; body: s
     id: "fallback",
     title: "Fast, with a fallback",
     icon: "gauge",
-    body: "Groq answers first; when it is busy, Gemini takes over, even mid-answer. Limits — 20 requests a day anonymous, 100 signed in — are enforced on the server, and a repeated question costs nothing.",
+    body: "Groq answers when the question fits its limits; otherwise Gemini does, and takes over even mid-answer. Limits — 20 requests a day anonymous, 100 signed in — are enforced on the server, and a repeated question costs nothing.",
   },
 ]
 
@@ -231,7 +231,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
     desc: "The workspace stays fast, and limits are enforced on the server.",
     items: [
       { title: "Warm repository cache", desc: "Ingestion happens once; repeat visits open from cache immediately." },
-      { title: "Two-provider failover", desc: "Groq answers first and Gemini takes over when it is busy, so one provider's outage is not yours." },
+      { title: "Two-provider failover", desc: "Groq answers when the prompt fits; Gemini answers the rest and takes over when Groq is busy, so one provider's outage is not yours." },
     ],
   },
 ]

@@ -9,7 +9,7 @@
   <p>
     <strong>98.1% recall@5</strong> on a 52-question benchmark ·
     <strong>95–98% fewer prompt tokens</strong> than whole-repository context ·
-    <strong>261 + 77 tests</strong>
+    <strong>261 + 80 tests</strong>
   </p>
 
   <p>
@@ -79,7 +79,7 @@ Retrieval sends **95–98% fewer prompt tokens** than whole-repository context (
 | **Six repository analyses** | Architecture, Modules, API surface, Dependencies, Onboarding, Health — pre-run daily for the four example repositories, so they open instantly and free |
 | **Three-pane workspace** | Explorer / viewer / assistant; code, Markdown, notebooks and PDFs render in place |
 | **Tiered quota** | 20 AI requests/day anonymous, 100 signed in with GitHub (one-hour sessions, account picker) — atomic in Redis, **fails closed** |
-| **Two providers, failover** | Groq (`gpt-oss-120b`) answers first — first words in ~0.5 s, a full answer in ~2.5 s — then Gemini: primary key → secondary key → fallback model. An answer that dies mid-stream is regenerated; a plain-language reason when all fail |
+| **Two providers, failover** | Groq (`gpt-oss-120b`) is tried first when the prompt fits its free 8,000-token request limit — first words in ~0.5 s — otherwise Gemini answers: primary key → secondary key → fallback model. An answer that dies mid-stream is regenerated; a plain-language reason when all fail |
 | **Caching** | Repository data cached 6 h; a repeated question costs no model call and no quota |
 | **Saved conversations** | Postgres, per user, ownership enforced in-query (optional) |
 | **Observability** | One request id on every response and log line; daily answer metrics on `/stats`, including which provider answered and how fast |
@@ -98,7 +98,7 @@ Retrieval sends **95–98% fewer prompt tokens** than whole-repository context (
 - `/ingest/`, `/index/` and `/search/` spend money, so they require an `x-service-token` shared secret.
 - The quota **fails closed**: if Redis is unreachable, requests get `503 quota_unavailable` rather than unbounded spend on a paid API.
 - Answer caching excludes follow-ups and file-scoped questions — a confidently wrong cached answer costs more than the call it saves.
-- Generation goes to **Groq first, Gemini as the backup**. Google's keys and models share one provider's capacity, so when it is overloaded they fail together; a second provider does not. Measured on the same ~6,000-token question: Groq 0.4–0.8 s to first words, Gemini 2.3–9.6 s.
+- Generation goes to **Groq first, Gemini as the backup**. Google's keys and models share one provider's capacity, so when it is overloaded they fail together; a second provider does not. Groq's free tier takes at most 8,000 tokens per request, answer included, so it answers when the prompt fits — small repositories and short trees — and Gemini answers the rest. Answers keep all 14 excerpts rather than being cut to fit Groq: on live questions Gemini answered in 2–4 s, close enough that more context is the better trade.
 
 ---
 
@@ -178,7 +178,7 @@ For Claude Desktop or Cursor, put the same command in the client's `mcpServers.c
 ```bash
 cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 261 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test          # 11, needs a real Postgres
-cd backend  && python -m pytest -q                        # 77 unit tests
+cd backend  && python -m pytest -q                        # 80 unit tests
 cd backend  && python -m eval.run_eval --real --ablate    # retrieval benchmark
 ```
 
@@ -202,10 +202,10 @@ render.yaml    Render Blueprint for the backend
 
 - **The benchmark is small and self-labelled** — 52 questions over two repositories, using local `bge-small` embeddings rather than production's Gemini embeddings.
 - **Public repositories only.** OAuth requests `read:user` and nothing more, deliberately.
-- **Large repositories index slowly on the free tier.** Gemini embeds 100 texts a minute, so a repository is searchable after about a minute per 80 chunks (psf/requests, 685 chunks: ~9 minutes, once); until then its answers use a cut-down copy of the repository. A half-built index is never searched; a failed run resumes on the next visit.
+- **Indexing is bounded by Gemini's free embedding quota** — 100 texts a minute and 1,000 a day, of which indexing takes 80%. A repository is searchable after about a minute per 80 chunks (psf/requests, 685 chunks: ~9 minutes), and at most ~800 chunks a day are indexed in total; a larger one finishes on later days. Until its index is complete, a repository's answers use a cut-down copy of the repository — a half-built index is never searched. A paid key lifts this with two settings.
 - **Daily counters, not full observability** — no tracing, alerting or error reporting.
 - **Free-tier hosting.** The first request after a long idle spell can take up to a minute.
-- **Groq's free tier is small** — about one answer a minute and 100 a day. Past that, Gemini answers at its own speed (~6 s typical).
+- **Groq's free tier is small** — 8,000 tokens per request and 100 requests a day. A prompt that does not fit, or a question past those limits, is answered by Gemini (2–4 s measured on live questions).
 
 Not built, and not claimed: reranking (measured worse) · agents · knowledge graphs · PR review · multi-repository search.
 
