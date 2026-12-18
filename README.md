@@ -9,7 +9,7 @@
   <p>
     <strong>98.1% recall@5</strong> on a 52-question benchmark ·
     <strong>95–98% fewer prompt tokens</strong> than whole-repository context ·
-    <strong>258 + 65 tests</strong>
+    <strong>259 + 65 tests</strong>
   </p>
 
   <p>
@@ -176,7 +176,7 @@ For Claude Desktop or Cursor, put the same command in the client's `mcpServers.c
 ## Tests
 
 ```bash
-cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 258 unit tests
+cd frontend && pnpm typecheck && pnpm lint && pnpm test   # 259 unit tests
 cd frontend && VITEST_INTEGRATION=true pnpm test          # 11, needs a real Postgres
 cd backend  && python -m pytest -q                        # 65 unit tests
 cd backend  && python -m eval.run_eval --real --ablate    # retrieval benchmark

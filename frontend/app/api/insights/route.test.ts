@@ -116,6 +116,18 @@ describe("POST /api/insights — caching", () => {
     expect(body.usage.truncated).toBe(true)
   })
 
+  it("cuts a large repository well under the provider's per-minute token limit", async () => {
+    // ~250,000 tokens by the four-characters estimate: at Gemini's free per-minute
+    // limit, where tiangolo/typer was refused every time (D-73).
+    cache.repo = { tree: "src/", content: "x".repeat(1_000_000) }
+
+    const body = await (await POST(post(valid))).json()
+
+    const prompt = vi.mocked(generateWithFallback).mock.calls[0][0] as string
+    expect(Math.ceil(prompt.length / 4)).toBeLessThanOrEqual(200_000)
+    expect(body.usage.truncated).toBe(true)
+  })
+
   it("regenerates when force_refresh is set", async () => {
     cache.raw = JSON.stringify({ markdown: "## Old", truncated: false })
 
