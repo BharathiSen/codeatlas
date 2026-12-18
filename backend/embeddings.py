@@ -2,9 +2,9 @@
 
 Two providers behind one interface:
 
-- **gemini** — hosted, 768-dim (Matryoshka-truncated from 3072). Better quality,
-  costs money, and rate-limits hard enough that indexing a real repository on the
-  free tier does not complete.
+- **gemini** — hosted, 768-dim (Matryoshka-truncated from 3072). Better quality;
+  the free tier embeds 100 texts a minute, so indexing is paced to fit (D-76) and a
+  large repository takes minutes — pallets/click about twenty.
 - **local** — `fastembed` running `bge-small-en-v1.5` on CPU via ONNX, 384-dim.
   No quota, no per-token cost, no network. This is what makes indexing a large
   repository possible without a billing account.
@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
+from collections import deque
 
 import httpx
 
@@ -33,13 +35,21 @@ GEMINI_MODEL = os.environ.get("EMBEDDING_MODEL", "gemini-embedding-001")
 GEMINI_DIMENSIONS = int(os.environ.get("EMBEDDING_DIMENSIONS", "768"))
 
 _BATCH_SIZE = int(os.environ.get("EMBEDDING_BATCH_SIZE", "8"))
-_BATCH_PAUSE_SECONDS = float(os.environ.get("EMBEDDING_BATCH_PAUSE", "0.6"))
 _TIMEOUT_SECONDS = 120
 
-# A 429 is transient. Failing the whole index because one request arrived a
-# second too early would waste every embedding already paid for.
+# Gemini's free tier embeds 100 texts a minute per project, each text in a batch
+# counting once (measured: a 100-text batch, then 429 on the next, D-76). Indexing
+# may use INDEX_SHARE of that; the rest is kept for search queries, so a visitor's
+# question still finds its excerpts while a large repository indexes.
+_TEXTS_PER_MINUTE = int(os.environ.get("EMBEDDING_TEXTS_PER_MINUTE", "100"))
+_INDEX_SHARE = float(os.environ.get("EMBEDDING_INDEX_SHARE", "0.8"))
+_WINDOW_SECONDS = 60.0
+
+# A 429 despite the pacing (another caller on the same key) clears within a
+# window. Indexing waits it out: failing would leave the repository unindexed.
 _MAX_RETRIES = 5
-_BACKOFF_BASE_SECONDS = 2.0
+# A query is on a visitor's clock; past this, search falls back instead.
+_QUERY_MAX_WAIT_SECONDS = 5.0
 
 _BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
@@ -57,6 +67,42 @@ _local_model = None
 
 class EmbeddingError(RuntimeError):
     pass
+
+
+class _MinuteBudget:
+    """Texts sent in the last minute, shared by indexing and queries.
+
+    No lock: the check and the record run without an await between them, so on
+    one event loop they cannot interleave.
+    """
+
+    def __init__(self) -> None:
+        self._sent: deque[tuple[float, int]] = deque()
+
+    def _used(self, now: float) -> int:
+        while self._sent and now - self._sent[0][0] >= _WINDOW_SECONDS:
+            self._sent.popleft()
+        return sum(count for _, count in self._sent)
+
+    async def acquire(self, count: int, ceiling: int, max_wait: float | None = None) -> None:
+        waited = 0.0
+        while True:
+            now = time.monotonic()
+            if self._used(now) + count <= ceiling or not self._sent:
+                self._sent.append((now, count))
+                return
+            delay = max(0.5, self._sent[0][0] + _WINDOW_SECONDS - now)
+            if max_wait is not None and waited + delay > max_wait:
+                raise EmbeddingError("embedding budget exhausted for this minute")
+            await asyncio.sleep(delay)
+            waited += delay
+
+    def fill(self) -> None:
+        """Record a provider refusal: treat the window as spent."""
+        self._sent.append((time.monotonic(), _TEXTS_PER_MINUTE))
+
+
+_budget = _MinuteBudget()
 
 
 def _api_key() -> str:
@@ -105,27 +151,37 @@ async def _embed_local(texts: list[str]) -> list[list[float]]:
 
 # --- Gemini provider --------------------------------------------------------
 
-async def _embed_one(client: httpx.AsyncClient, text: str, task_type: str) -> list[float]:
-    """Embed one text, retrying transient rate limits with exponential backoff."""
+async def _embed_batch(client: httpx.AsyncClient, texts: list[str], task_type: str) -> list[list[float]]:
+    """Embed up to `_BATCH_SIZE` texts in one request, within the per-minute budget."""
+    is_query = task_type == "RETRIEVAL_QUERY"
+    ceiling = _TEXTS_PER_MINUTE if is_query else max(1, int(_TEXTS_PER_MINUTE * _INDEX_SHARE))
+    attempts = 2 if is_query else _MAX_RETRIES
     last_error = ""
 
-    for attempt in range(_MAX_RETRIES):
+    for attempt in range(attempts):
+        await _budget.acquire(len(texts), ceiling, _QUERY_MAX_WAIT_SECONDS if is_query else None)
         response = await client.post(
-            f"{_BASE}/{GEMINI_MODEL}:embedContent",
+            f"{_BASE}/{GEMINI_MODEL}:batchEmbedContents",
             params={"key": _api_key()},
             json={
-                "model": f"models/{GEMINI_MODEL}",
-                "content": {"parts": [{"text": text[:36_000]}]},
-                "taskType": task_type,
-                "outputDimensionality": GEMINI_DIMENSIONS,
+                "requests": [
+                    {
+                        "model": f"models/{GEMINI_MODEL}",
+                        "content": {"parts": [{"text": text[:36_000]}]},
+                        "taskType": task_type,
+                        "outputDimensionality": GEMINI_DIMENSIONS,
+                    }
+                    for text in texts
+                ]
             },
         )
 
         if response.status_code == 200:
-            values = response.json().get("embedding", {}).get("values")
-            if not values:
-                raise EmbeddingError("response contained no embedding")
-            return values
+            embeddings = response.json().get("embeddings") or []
+            vectors = [item.get("values") for item in embeddings]
+            if len(vectors) != len(texts) or not all(vectors):
+                raise EmbeddingError("response did not contain one embedding per text")
+            return vectors
 
         last_error = f"{response.status_code}: {response.text[:160]}"
 
@@ -133,11 +189,12 @@ async def _embed_one(client: httpx.AsyncClient, text: str, task_type: str) -> li
         # since a 400 will not become a 200 no matter how long we wait.
         if response.status_code not in (429, 500, 502, 503, 504):
             raise EmbeddingError(last_error)
-
-        delay = _BACKOFF_BASE_SECONDS * (2 ** attempt)
-        logger.warning("Embedding %s — retrying in %.1fs (attempt %d/%d)",
-                       response.status_code, delay, attempt + 1, _MAX_RETRIES)
-        await asyncio.sleep(delay)
+        if response.status_code == 429:
+            _budget.fill()
+        logger.warning("Embedding %s — retrying (attempt %d/%d)",
+                       response.status_code, attempt + 1, attempts)
+        if response.status_code != 429:
+            await asyncio.sleep(2.0 * (2 ** attempt))
 
     raise EmbeddingError(f"exhausted retries — {last_error}")
 
@@ -150,24 +207,8 @@ async def _embed_gemini(texts: list[str], task_type: str) -> list[list[float]]:
 
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
         for start in range(0, len(texts), _BATCH_SIZE):
-            batch = texts[start:start + _BATCH_SIZE]
-            results = await asyncio.gather(
-                *(_embed_one(client, text, task_type) for text in batch),
-                return_exceptions=True,
-            )
-
-            for index, result in enumerate(results):
-                if isinstance(result, Exception):
-                    raise EmbeddingError(
-                        f"embedding failed for item {start + index}: {result}"
-                    ) from result
-                vectors.append(result)
-
+            vectors.extend(await _embed_batch(client, texts[start:start + _BATCH_SIZE], task_type))
             logger.info("Embedded %d/%d chunks", len(vectors), len(texts))
-
-            # Spread load across the per-minute quota window.
-            if start + _BATCH_SIZE < len(texts):
-                await asyncio.sleep(_BATCH_PAUSE_SECONDS)
 
     return vectors
 

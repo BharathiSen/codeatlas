@@ -68,7 +68,7 @@ jobs:
             echo "PROBE_WEB_URL is not set; nothing to keep warm."
             exit 0
           fi
-          for full in expressjs/cors chalk/chalk tiangolo/typer pallets/click; do
+          for full in expressjs/cors chalk/chalk expressjs/express psf/requests; do
             curl -s -o /dev/null -w "page $full: HTTP %{http_code} in %{time_total}s\n" --max-time 60 "$WEB_URL/$full" || true
             body=$(jq -n --arg u "${full%%/*}" --arg r "${full##*/}" '{username: $u, repo: $r}')
             curl -s -o /dev/null -w "data $full: HTTP %{http_code} in %{time_total}s\n" --max-time 100 \
@@ -180,7 +180,7 @@ jobs:
           set -uo pipefail
           succeeded=0
           headers=(-H "content-type: application/json" -H "x-service-token: $SERVICE_TOKEN" -H "x-quota-subject: user:prerun")
-          for full in expressjs/cors chalk/chalk tiangolo/typer pallets/click; do
+          for full in expressjs/cors chalk/chalk expressjs/express psf/requests; do
             owner="${full%%/*}"; name="${full##*/}"
             body=$(jq -n --arg u "$owner" --arg r "$name" '{username: $u, repo: $r}')
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 300 -X POST "$WEB_URL/api/collect-repo-data" "${headers[@]}" -d "$body")

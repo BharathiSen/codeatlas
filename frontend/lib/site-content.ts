@@ -149,13 +149,16 @@ export const PLATFORM_POINTS: { id: string; title: string; icon: string; body: s
  * ceiling was sized for the deployment tier (D-41).
  *
  * Chosen for a mix of languages, so tree-sitter's breadth is visible rather than
- * asserted, and for names a reviewer is likely to recognise.
+ * asserted, and for names a reviewer is likely to recognise. Also kept to a few
+ * hundred chunks each: Gemini's free tier embeds 100 texts a minute, so
+ * tiangolo/typer (2,592) and pallets/click (1,494) took 30+ minutes to index and
+ * were replaced (D-77). express is one of the benchmark's two repositories.
  */
 export const EXAMPLE_REPOS = [
-  "expressjs/cors", // 243 KB — JavaScript
-  "chalk/chalk", // 1,093 KB — TypeScript
-  "tiangolo/typer", // 4,068 KB — Python
-  "pallets/click", // 5,217 KB — Python
+  "expressjs/cors", // 243 KB, 45 chunks — JavaScript
+  "chalk/chalk", // 1,093 KB, 63 chunks — TypeScript
+  "expressjs/express", // 737 KB, 520 chunks — JavaScript
+  "psf/requests", // 663 KB, 685 chunks — Python
 ]
 
 export const PIPELINE_STEPS: PipelineStep[] = [
