@@ -162,7 +162,7 @@ jobs:
     needs: probe
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Load each example and run its six analyses
         env:
@@ -190,10 +190,24 @@ jobs:
             fi
             for kind in architecture modules api dependencies onboarding health; do
               body=$(jq -n --arg u "$owner" --arg r "$name" --arg k "$kind" '{username: $u, repo: $r, kind: $k}')
-              reply=$(curl -s --max-time 300 -X POST "$WEB_URL/api/insights" "${headers[@]}" -d "$body")
+              # An analysis sends most of a repository, and Gemini's free tier
+              # limits tokens per minute: back-to-back requests were refused
+              # (2026-12-17). Wait out a refusal and try again, twice at most.
+              for attempt in 1 2 3; do
+                reply=$(curl -s --max-time 300 -X POST "$WEB_URL/api/insights" "${headers[@]}" -d "$body")
+                [ "$(echo "$reply" | jq -r '.code' 2>/dev/null)" = "upstream_rate_limited" ] && [ "$attempt" -lt 3 ] || break
+                echo "$full $kind: provider busy, retrying in 65 s"
+                sleep 65
+              done
               if [ "$(echo "$reply" | jq -r '.success' 2>/dev/null)" = "true" ]; then
                 succeeded=$((succeeded + 1))
-                echo "$full $kind: $( [ "$(echo "$reply" | jq -r '.cached')" = "true" ] && echo saved || echo generated)"
+                if [ "$(echo "$reply" | jq -r '.cached')" = "true" ]; then
+                  echo "$full $kind: saved"
+                else
+                  echo "$full $kind: generated"
+                  # Leave the per-minute budget room for the next one.
+                  sleep 30
+                fi
               else
                 echo "::warning::$full $kind failed: $(echo "$reply" | jq -r '.error // .message // .' 2>/dev/null | head -c 200)"
               fi

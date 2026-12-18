@@ -28,8 +28,8 @@
 </div>
 
 <p align="center">
-  <img src="docs/demo.gif" alt="CodeAtlas demo: mapping expressjs/cors, asking how its origin option works, opening the cited lines, the Architecture analysis with its diagram, and the live stats page" width="100%" />
-  <br/><sub>Recorded on the live site: map a repository → ask a question → open a citation → Architecture analysis → live stats.</sub>
+  <img src="docs/demo.gif" alt="CodeAtlas demo: mapping expressjs/cors, asking how its origin option works, opening the list of excerpts the answer used and one of them in the viewer, the pre-run Architecture analysis with its diagram, and the live stats page" width="100%" />
+  <br/><sub>Recorded on the live site: map a repository → ask a question → see the excerpts it used → open one → Architecture analysis → live stats.</sub>
 </p>
 
 ---
